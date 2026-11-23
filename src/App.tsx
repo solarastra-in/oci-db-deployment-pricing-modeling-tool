@@ -21,9 +21,9 @@ export default function App() {
   const handleFileUpload = useCallback((data: any[]) => {
     const dbs = processExcelData(data);
     setDatabases(dbs);
-    const groupedRacks = groupIntoRacks(dbs);
+    const groupedRacks = groupIntoRacks(dbs, settings.model);
     setRacks(groupedRacks);
-  }, []);
+  }, [settings.model]);
 
   // Recalculate costs whenever racks or settings change
   useEffect(() => {

@@ -35,7 +35,7 @@ export interface Rack {
   actualStorageUsageGB: number;
 }
 
-export type InfraModel = 'ExaCS-Dedicated' | 'Autonomous-Dedicated' | 'Autonomous-Serverless' | 'Base-DB';
+export type InfraModel = 'ExaCS-Dedicated' | 'ExaCS-Dedicated-MV' | 'Autonomous-Dedicated' | 'Autonomous-Serverless' | 'Base-DB';
 
 export interface DbCost {
   dbId: string;
@@ -64,6 +64,8 @@ export interface PricingSettings {
   model: InfraModel;
   dbServerHr: number;
   storageServerHr: number;
+  mvDbServerHr: number;
+  mvStorageServerHr: number;
   ecpuHr: number;
   recoveryGbMonth: number;
   drEcpuPercent: number;
@@ -84,6 +86,8 @@ export const DEFAULT_SETTINGS: PricingSettings = {
   model: 'ExaCS-Dedicated',
   dbServerHr: 2.9032,
   storageServerHr: 2.9032,
+  mvDbServerHr: 6.3014,
+  mvStorageServerHr: 5.4795,
   ecpuHr: 0.0807,
   recoveryGbMonth: 0.04,
   drEcpuPercent: 20,
@@ -105,6 +109,11 @@ export const CONSTANTS = {
   MIN_DB_SERVERS: 2,
   MIN_STORAGE_SERVERS: 3,
   MAX_CLUSTERS_PER_RACK: 8,
+  MAX_CLUSTERS_PER_RACK_MV: 12,
+  MV_PRICING: {
+    DB_SERVER_HR: 6.3014,
+    STORAGE_SERVER_HR: 5.4795
+  },
   SKUS: {
     DB_SERVER: "B110627",
     STORAGE_SERVER: "B110629",

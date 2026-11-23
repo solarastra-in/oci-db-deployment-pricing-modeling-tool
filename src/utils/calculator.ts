@@ -1,4 +1,4 @@
-import { Database, VMCluster, Rack, CONSTANTS, DbCost, PricingSettings } from '../types';
+import { Database, VMCluster, Rack, CONSTANTS, DbCost, PricingSettings, InfraModel, DEFAULT_SETTINGS } from '../types';
 
 export function processExcelData(rawData: any[]): Database[] {
   return rawData.map((row, index) => ({
@@ -13,7 +13,7 @@ export function processExcelData(rawData: any[]): Database[] {
   }));
 }
 
-export function groupIntoRacks(databases: Database[]): Rack[] {
+export function groupIntoRacks(databases: Database[], model?: InfraModel): Rack[] {
   const clustersMap = new Map<string, VMCluster>();
   
   databases.forEach(db => {
@@ -42,16 +42,30 @@ export function groupIntoRacks(databases: Database[]): Rack[] {
 
   const isNonProd = (cohort: string) => {
     const low = cohort.toLowerCase();
-    return low.includes('dev') || low.includes('test') || low.includes('stage') || low.includes('stg') || low.includes('non-prod');
+    return low.includes('dev') || low.includes('test') || low.includes('stage') || low.includes('stg') || low.includes('non-prod') || low.includes('qa') || low.includes('uat');
   };
 
   const cohorts = Array.from(new Set(allClusters.map(c => c.cohort)));
-  const prodCohorts = cohorts.filter(c => !isNonProd(c));
-  const nonProdClusters = allClusters.filter(c => isNonProd(c.cohort));
+  // Order cohorts: Prod cohorts first, then others alphabetically
+  cohorts.sort((a, b) => {
+    const aProd = !isNonProd(a);
+    const bProd = !isNonProd(b);
+    if (aProd && !bProd) return -1;
+    if (!aProd && bProd) return 1;
+    return a.localeCompare(b);
+  });
 
-  let prodRackCount = 0;
-  let nonProdRackCount = 0;
-  let drRackCount = 0;
+  const maxClustersPerRack = model === 'ExaCS-Dedicated-MV' 
+    ? CONSTANTS.MAX_CLUSTERS_PER_RACK_MV 
+    : CONSTANTS.MAX_CLUSTERS_PER_RACK;
+
+  const isDedicated = !model || model === 'ExaCS-Dedicated' || model === 'ExaCS-Dedicated-MV' || model === 'Autonomous-Dedicated';
+  
+  const rackCounters: Record<string, number> = {};
+  const getNextRackId = (prefix: string) => {
+    rackCounters[prefix] = (rackCounters[prefix] || 0) + 1;
+    return `RACK-${prefix}-${rackCounters[prefix]}`;
+  };
 
   // Finalize rack helper
   const createRack = (clusters: VMCluster[], cohortName: string, isDr = false) => {
@@ -66,25 +80,36 @@ export function groupIntoRacks(databases: Database[]): Rack[] {
     const finalDbServers = Math.max(CONSTANTS.MIN_DB_SERVERS, neededDbServers);
     const finalStorageServers = Math.max(CONSTANTS.MIN_STORAGE_SERVERS, neededStorageServers);
 
-    let rackId = '';
-    const isNP = cohortName === 'Non-Production';
-
+    let prefix = 'PR';
     if (isDr) {
-      drRackCount++;
-      rackId = `RACK-DR-${drRackCount}`;
-    } else if (isNP) {
-      nonProdRackCount++;
-      rackId = `RACK-NP-${nonProdRackCount}`;
+      prefix = 'DR';
+    } else if (isNonProd(cohortName)) {
+      const clean = cohortName.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      prefix = clean.length > 5 ? clean.slice(0, 5) : (clean || 'NP');
     } else {
-      prodRackCount++;
-      rackId = `RACK-PR-${prodRackCount}`;
+      const clean = cohortName.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      prefix = clean.includes('PROD') ? 'PR' : (clean.length > 5 ? clean.slice(0, 5) : clean);
     }
+
+    const rackId = getNextRackId(prefix);
+
+    const rackClusters: VMCluster[] = isDr
+      ? clusters.map(c => ({
+          ...c,
+          cohort: 'DR',
+          databases: c.databases.map(db => ({
+            ...db,
+            id: `${db.id}-dr`,
+            cohort: 'DR'
+          }))
+        }))
+      : JSON.parse(JSON.stringify(clusters));
 
     const rack: Rack = {
       id: rackId,
-      cohort: cohortName,
+      cohort: isDr ? 'DR' : cohortName,
       isDr,
-      clusters: JSON.parse(JSON.stringify(clusters)),
+      clusters: rackClusters,
       numDbServers: finalDbServers,
       numStorageServers: finalStorageServers,
       totalMemoryCapacityMB: finalDbServers * CONSTANTS.DB_SERVER_MEMORY_MB,
@@ -99,21 +124,24 @@ export function groupIntoRacks(databases: Database[]): Rack[] {
   const primaryRacks: Rack[] = [];
   const drRacks: Rack[] = [];
 
-  // Handle Prod Cohorts
-  prodCohorts.forEach(cohortName => {
+  // Handle Each Cohort in its own dedicated racks
+  cohorts.forEach(cohortName => {
+    const isProd = !isNonProd(cohortName);
     const cohortClusters = allClusters.filter(c => c.cohort === cohortName);
     let currentRackClusters: VMCluster[] = [];
     
     cohortClusters.sort((a, b) => a.name.localeCompare(b.name));
 
     cohortClusters.forEach(cluster => {
-      if (currentRackClusters.length < CONSTANTS.MAX_CLUSTERS_PER_RACK) {
+      if (currentRackClusters.length < maxClustersPerRack) {
         currentRackClusters.push(cluster);
       } else {
         const pr = createRack(currentRackClusters, cohortName);
         if (pr) primaryRacks.push(pr);
-        const dr = createRack(currentRackClusters, cohortName, true);
-        if (dr) drRacks.push(dr);
+        if (isDedicated && isProd) {
+          const dr = createRack(currentRackClusters, cohortName, true);
+          if (dr) drRacks.push(dr);
+        }
         currentRackClusters = [cluster];
       }
     });
@@ -121,22 +149,11 @@ export function groupIntoRacks(databases: Database[]): Rack[] {
     if (currentRackClusters.length > 0) {
       const pr = createRack(currentRackClusters, cohortName);
       if (pr) primaryRacks.push(pr);
-      const dr = createRack(currentRackClusters, cohortName, true);
-      if (dr) drRacks.push(dr);
+      if (isDedicated && isProd) {
+        const dr = createRack(currentRackClusters, cohortName, true);
+        if (dr) drRacks.push(dr);
+      }
     }
-  });
-
-  // Handle Non-Prod consolidation
-  if (nonProdClusters.length > 0) {
-    const npRack = createRack(nonProdClusters, 'Non-Production');
-    if (npRack) primaryRacks.push(npRack);
-  }
-
-  // Final Combine: Prod -> NP -> DR
-  // Renumber DR racks to start after primary ones
-  const totalPrimary = primaryRacks.length;
-  drRacks.forEach((dr, idx) => {
-    dr.id = `RACK-DR-${totalPrimary + idx + 1}`;
   });
 
   return [...primaryRacks, ...drRacks];
@@ -181,11 +198,19 @@ export function refreshRackStats(rack: Rack): Rack {
 export function calculateCosts(racks: Rack[], settings: PricingSettings): DbCost[] {
   const costs: DbCost[] = [];
 
+  const isMV = settings.model === 'ExaCS-Dedicated-MV';
+  const dbServerHr = isMV 
+    ? (settings.mvDbServerHr ?? CONSTANTS.MV_PRICING.DB_SERVER_HR) 
+    : (settings.dbServerHr ?? DEFAULT_SETTINGS.dbServerHr);
+  const storageServerHr = isMV 
+    ? (settings.mvStorageServerHr ?? CONSTANTS.MV_PRICING.STORAGE_SERVER_HR) 
+    : (settings.storageServerHr ?? DEFAULT_SETTINGS.storageServerHr);
+
   racks.forEach(rack => {
     if (rack.isDr) return;
 
-    const totalRackDbServerHr = rack.numDbServers * settings.dbServerHr;
-    const totalRackStorageServerHr = rack.numStorageServers * settings.storageServerHr;
+    const totalRackDbServerHr = rack.numDbServers * dbServerHr;
+    const totalRackStorageServerHr = rack.numStorageServers * storageServerHr;
     const totalRackMemory = rack.actualMemoryUsageMB;
     const totalRackAllocated = rack.actualStorageUsageGB;
 

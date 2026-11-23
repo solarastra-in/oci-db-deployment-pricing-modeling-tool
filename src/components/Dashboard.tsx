@@ -1,7 +1,8 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   LayoutGrid, CircleDollarSign, Database as DbIcon, HardDrive, Cpu, Box, Filter, Download, 
-  Search, X, Layers as LayersIcon, Server, BarChart2, Plus, GripVertical, Trash2, Upload
+  Search, X, Layers as LayersIcon, Server, BarChart2, Plus, GripVertical, Trash2, Upload,
+  ChevronDown, Check
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
@@ -24,8 +25,8 @@ import {
   verticalListSortingStrategy,
   horizontalListSortingStrategy
 } from '@dnd-kit/sortable';
-import { Database, Rack, DbCost, PricingSettings, InfraModel, VMCluster } from '../types';
-import { refreshClusterStats, refreshRackStats } from '../utils/calculator';
+import { Database, Rack, DbCost, PricingSettings, InfraModel, VMCluster, CONSTANTS, DEFAULT_SETTINGS } from '../types';
+import { refreshClusterStats, refreshRackStats, groupIntoRacks } from '../utils/calculator';
 import { GroupingView } from './GroupingView';
 import { PricingView } from './PricingView';
 import { InfrastructureView } from './InfrastructureView';
@@ -44,11 +45,24 @@ interface DashboardProps {
 
 export function Dashboard({ databases, setDatabases, racks, setRacks, costs, settings, setSettings }: DashboardProps) {
   const [activeTab, setActiveTab] = useState<'grouping' | 'pricing' | 'infra' | 'comparison'>('grouping');
-  const [cohortFilter, setCohortFilter] = useState<string>('all');
+  const [selectedCohorts, setSelectedCohorts] = useState<string[]>(['all']);
+  const [isCohortDropdownOpen, setIsCohortDropdownOpen] = useState(false);
+  const cohortDropdownRef = useRef<HTMLDivElement>(null);
   const [dbSearch, setDbSearch] = useState<string>('');
   const [selectedDbs, setSelectedDbs] = useState<string[]>([]);
   const [showSearchDropdown, setShowSearchDropdown] = useState(false);
   const [isAllExpanded, setIsAllExpanded] = useState(true);
+
+  // Close cohort dropdown on outside click
+  useEffect(() => {
+    function handleClickOutside(event: MouseEvent) {
+      if (cohortDropdownRef.current && !cohortDropdownRef.current.contains(event.target as Node)) {
+        setIsCohortDropdownOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   // Management State
   const [committedRacks, setCommittedRacks] = useState<Rack[]>(racks);
@@ -372,15 +386,58 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
     setIsClusterModalOpen({ isOpen: false, rackId: '' });
   };
 
+  const handleModelChange = (newModel: InfraModel) => {
+    let newDbServerHr = settings.dbServerHr;
+    let newStorageServerHr = settings.storageServerHr;
+
+    if (newModel === 'ExaCS-Dedicated-MV') {
+      newDbServerHr = settings.mvDbServerHr ?? CONSTANTS.MV_PRICING.DB_SERVER_HR;
+      newStorageServerHr = settings.mvStorageServerHr ?? CONSTANTS.MV_PRICING.STORAGE_SERVER_HR;
+    } else if (newModel === 'ExaCS-Dedicated' || newModel === 'Autonomous-Dedicated') {
+      newDbServerHr = settings.dbServerHr || DEFAULT_SETTINGS.dbServerHr;
+      newStorageServerHr = settings.storageServerHr || DEFAULT_SETTINGS.storageServerHr;
+    }
+
+    setSettings({
+      ...settings,
+      model: newModel,
+      dbServerHr: newDbServerHr,
+      storageServerHr: newStorageServerHr,
+      mvDbServerHr: settings.mvDbServerHr ?? CONSTANTS.MV_PRICING.DB_SERVER_HR,
+      mvStorageServerHr: settings.mvStorageServerHr ?? CONSTANTS.MV_PRICING.STORAGE_SERVER_HR
+    });
+
+    // If workingRacks has not been manually customized, re-pack with the new model cluster limit
+    const isUnmodified = JSON.stringify(workingRacks) === JSON.stringify(committedRacks);
+    if (isUnmodified && databases && databases.length > 0 && (newModel === 'ExaCS-Dedicated-MV' || settings.model === 'ExaCS-Dedicated-MV')) {
+      const repacked = groupIntoRacks(databases, newModel);
+      setWorkingRacks(repacked);
+      setCommittedRacks(repacked);
+      setRacks(repacked);
+    }
+  };
+
+  const handleAutoPackRacks = () => {
+    if (!databases || databases.length === 0) return;
+    const repacked = groupIntoRacks(databases, settings.model);
+    setWorkingRacks(repacked);
+    setCommittedRacks(repacked);
+    setRacks(repacked);
+  };
+
   const triggerSaveSummary = () => {
     const log: string[] = [];
     const errors: string[] = [];
     
     // Compare workingRacks with committedRacks
-    // 1. Validation for Max 8 Clusters (Production Only)
+    // 1. Validation for Max Clusters (Production Only: 12 for MV, 8 for others)
+    const maxClusters = settings.model === 'ExaCS-Dedicated-MV' 
+      ? CONSTANTS.MAX_CLUSTERS_PER_RACK_MV 
+      : CONSTANTS.MAX_CLUSTERS_PER_RACK;
+
     workingRacks.forEach(rack => {
-      if (rack.cohort.toLowerCase() === 'production' && rack.clusters.length > 8) {
-        errors.push(`Production Rack ${rack.id} has ${rack.clusters.length} VM Clusters. Maximum allowed is 8.`);
+      if (rack.cohort.toLowerCase() === 'production' && rack.clusters.length > maxClusters) {
+        errors.push(`Production Rack ${rack.id} has ${rack.clusters.length} VM Clusters. Maximum allowed is ${maxClusters}.`);
       }
     });
 
@@ -505,12 +562,64 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
     setWorkingRacks(newRacks);
   };
 
-  const cohorts = useMemo(() => {
-    const list = ['all', ...Array.from(new Set(databases.map(db => db.cohort)))];
-    // Add DR to filter list if any database has a DR side
+  const isDedicatedModel = settings.model === 'ExaCS-Dedicated' || settings.model === 'ExaCS-Dedicated-MV' || settings.model === 'Autonomous-Dedicated';
+
+  const isAllCohorts = selectedCohorts.length === 0 || selectedCohorts.includes('all');
+
+  const availableCohorts = useMemo(() => {
+    const list = Array.from(new Set(databases.map(db => db.cohort))).filter(Boolean);
     if (costs.some(c => c.dr)) list.push('DR');
-    return list;
+    return list.sort((a, b) => {
+      if (a === 'Production') return -1;
+      if (b === 'Production') return 1;
+      if (a === 'DR') return -1;
+      if (b === 'DR') return 1;
+      return a.localeCompare(b);
+    });
   }, [databases, costs]);
+
+  const toggleCohort = (cohort: string) => {
+    if (cohort === 'all') {
+      setSelectedCohorts(['all']);
+      return;
+    }
+
+    if (isAllCohorts) {
+      setSelectedCohorts([cohort]);
+      return;
+    }
+
+    if (selectedCohorts.includes(cohort)) {
+      const next = selectedCohorts.filter(c => c !== cohort);
+      if (next.length === 0) {
+        setSelectedCohorts(['all']);
+      } else {
+        setSelectedCohorts(next);
+      }
+    } else {
+      const next = [...selectedCohorts.filter(c => c !== 'all'), cohort];
+      if (availableCohorts.length > 0 && next.length === availableCohorts.length) {
+        setSelectedCohorts(['all']);
+      } else {
+        setSelectedCohorts(next);
+      }
+    }
+  };
+
+  const selectAllCohorts = () => {
+    setSelectedCohorts(['all']);
+  };
+
+  const clearCohortSelection = () => {
+    setSelectedCohorts(['all']);
+  };
+
+  const cohortButtonLabel = useMemo(() => {
+    if (isAllCohorts) return 'All Cohorts';
+    if (selectedCohorts.length === 1) return selectedCohorts[0];
+    if (selectedCohorts.length === 2) return `${selectedCohorts[0]}, ${selectedCohorts[1]}`;
+    return `${selectedCohorts.length} Cohorts Selected`;
+  }, [isAllCohorts, selectedCohorts]);
 
   const uniqueNames = useMemo(() => {
     const dbNames = databases.map(db => ({ name: db.dbName, type: 'DB' }));
@@ -524,85 +633,106 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
   }, [uniqueNames, dbSearch]);
 
   const filteredRacks = useMemo(() => {
-    const baseRacks = workingRacks.filter(r => !r.isDr);
-    
-    const filtered = baseRacks.filter(r => {
-      // Cohort Filter
-      const matchCohort = cohortFilter === 'all' || r.cohort === cohortFilter || r.clusters.some(c => c.cohort === cohortFilter);
-      if (!matchCohort) return false;
+    const isDedicated = settings.model === 'ExaCS-Dedicated' || settings.model === 'ExaCS-Dedicated-MV' || settings.model === 'Autonomous-Dedicated';
+    const baseRacks = isDedicated ? workingRacks : workingRacks.filter(r => !r.isDr);
+    const isAll = selectedCohorts.length === 0 || selectedCohorts.includes('all');
 
-      // search filter (Name or Cluster)
-      if (dbSearch || selectedDbs.length > 0) {
-        const searchArr = selectedDbs.length > 0 ? selectedDbs : [dbSearch];
-        return r.clusters.some(cluster => 
-          searchArr.some(term => {
-            const tLower = term.toLowerCase();
-            return cluster.name.toLowerCase().includes(tLower) ||
-                   cluster.databases.some(db => db.dbName.toLowerCase().includes(tLower));
-          })
-        );
+    const activeSearchTerms = [
+      ...selectedDbs,
+      ...(dbSearch.trim() ? [dbSearch.trim()] : [])
+    ];
+
+    // Filter racks and child clusters/databases strictly matching the cohort(s)
+    return baseRacks.map(rack => {
+      const isRackDr = rack.isDr || rack.cohort === 'DR';
+
+      // 1. Rack-level cohort compatibility check
+      if (!isAll) {
+        if (isRackDr && !selectedCohorts.includes('DR')) {
+          return null;
+        }
+        if (!isRackDr && selectedCohorts.length === 1 && selectedCohorts[0] === 'DR') {
+          return null;
+        }
+        const rackMatches = selectedCohorts.includes(rack.cohort);
+        const hasMatchingCluster = rack.clusters.some(c => selectedCohorts.includes(c.cohort));
+        if (!rackMatches && !hasMatchingCluster) {
+          return null;
+        }
       }
 
-      return true;
-    });
-
-    // Deep filter the racks to only show matching clusters/databases if a search is active
-    if (dbSearch || selectedDbs.length > 0) {
-      const searchTerms = selectedDbs.length > 0 ? selectedDbs : [dbSearch];
-      
-      return filtered.map(rack => {
-        const matchingClusters = rack.clusters.filter(cluster => {
-          // A cluster matches if its name matches OR it has matching databases
-          const clusterMatches = searchTerms.some(term => cluster.name.toLowerCase().includes(term.toLowerCase()));
-          const hasMatchingDbs = cluster.databases.some(db => 
-            searchTerms.some(term => db.dbName.toLowerCase().includes(term.toLowerCase()))
-          );
-          return clusterMatches || hasMatchingDbs;
-        }).map(cluster => {
-          const clusterNameMatches = searchTerms.some(term => cluster.name.toLowerCase().includes(term.toLowerCase()));
-          
-          const matchingDbs = cluster.databases.filter(db => 
-            searchTerms.some(term => db.dbName.toLowerCase().includes(term.toLowerCase()))
-          );
-
-          // If we are searching/selecting specifically for databases, only show those databases.
-          // If we matched the cluster but no databases matched the specific search terms, 
-          // we only show all databases IF nothing else matched in the cluster.
-          // The goal is "granular hiding".
-          
-          let finalDbs = matchingDbs;
-          
-          // If the cluster header matched but no DBs matched, and we aren't in a "select multiple DBs" mode, 
-          // show all DBs to allow the user context of what's in that cluster.
-          // BUT if they selected specific DBs, only show those.
-          if (finalDbs.length === 0 && clusterNameMatches && selectedDbs.length === 0) {
-            finalDbs = cluster.databases;
+      // 2. Filter clusters to strictly match the selected cohorts
+      const matchingClusters = rack.clusters.map(cluster => {
+        if (!isAll) {
+          if (isRackDr) {
+            if (!selectedCohorts.includes('DR')) return null;
+          } else {
+            if (!selectedCohorts.includes(cluster.cohort)) return null;
           }
+        }
 
-          // CRITICAL: If we are searching and this cluster is matched ONLY because of a database match,
-          // then we MUST only return the matching databases and NOT include the non-matching ones.
-          // If the cluster name does NOT match, we only show matching DBs.
-          if (!clusterNameMatches && finalDbs.length > 0) {
-            finalDbs = matchingDbs;
-          }
-
-          return {
-            ...cluster,
-            databases: finalDbs
-          };
+        // 3. Filter databases inside cluster
+        let matchingDbs = cluster.databases.filter(db => {
+          if (isAll) return true;
+          if (isRackDr) return selectedCohorts.includes('DR');
+          return selectedCohorts.includes(db.cohort);
         });
 
-        return { ...rack, clusters: matchingClusters };
-      }).filter(rack => rack.clusters.length > 0);
-    }
+        // 4. Apply active search terms if any
+        if (activeSearchTerms.length > 0) {
+          const dbSearchMatches = matchingDbs.filter(db =>
+            activeSearchTerms.some(term => {
+              const tLower = term.toLowerCase();
+              return db.dbName.toLowerCase().includes(tLower) || db.id.toLowerCase().includes(tLower);
+            })
+          );
 
-    return filtered;
-  }, [workingRacks, cohortFilter, dbSearch, selectedDbs]);
+          const clusterNameMatches = activeSearchTerms.some(term => 
+            cluster.name.toLowerCase().includes(term.toLowerCase())
+          );
+
+          if (dbSearchMatches.length > 0) {
+            matchingDbs = dbSearchMatches;
+          } else if (clusterNameMatches && selectedDbs.length === 0) {
+            // keep matchingDbs as is
+          } else {
+            matchingDbs = [];
+          }
+        }
+
+        if (matchingDbs.length === 0) return null;
+
+        return {
+          ...cluster,
+          databases: matchingDbs
+        };
+      }).filter((c): c is VMCluster => c !== null);
+
+      if (matchingClusters.length === 0) {
+        return null;
+      }
+
+      return {
+        ...rack,
+        clusters: matchingClusters
+      };
+    }).filter((r): r is Rack => r !== null);
+  }, [workingRacks, selectedCohorts, dbSearch, selectedDbs, settings.model]);
 
   const filteredCosts = useMemo(() => {
+    const isAll = selectedCohorts.length === 0 || selectedCohorts.includes('all');
+
     return costs.filter(c => {
-      const matchCohort = cohortFilter === 'all' || c.dbCohort === cohortFilter;
-      
+      let matchCohort = false;
+      if (isAll) {
+        matchCohort = true;
+      } else {
+        const hasDr = selectedCohorts.includes('DR') && !!c.dr;
+        const hasPrimary = selectedCohorts.includes(c.dbCohort);
+        matchCohort = hasDr || hasPrimary;
+      }
+      if (!matchCohort) return false;
+
       let matchSearch = true;
       if (selectedDbs.length > 0) {
         const dbSource = databases.find(db => db.id === c.dbId);
@@ -618,29 +748,76 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
                       (dbSource?.clusterName.toLowerCase().includes(searchLower) ?? false);
       }
 
-      return matchCohort && matchSearch;
+      return matchSearch;
     });
-  }, [costs, cohortFilter, selectedDbs, dbSearch, databases]);
+  }, [costs, selectedCohorts, selectedDbs, dbSearch, databases]);
 
   const stats = useMemo(() => {
     const dbs = databases; // Calculate all, filter in UI
-    const primaryRacks = racks.filter(r => !r.isDr);
-    const drRacksCount = racks.filter(r => r.isDr).length;
-    
+    const isDedicated = settings.model === 'ExaCS-Dedicated' || settings.model === 'ExaCS-Dedicated-MV' || settings.model === 'Autonomous-Dedicated';
+    const activeRacks = workingRacks || racks;
+    const applicableRacks = isDedicated ? activeRacks : activeRacks.filter(r => !r.isDr);
+    const primaryRacks = applicableRacks.filter(r => !r.isDr);
+    const drRacksCount = applicableRacks.filter(r => r.isDr).length;
+
+    const isNonProdCohort = (cohort: string) => {
+      const low = cohort.toLowerCase();
+      return low.includes('dev') || low.includes('test') || low.includes('stage') || low.includes('stg') || low.includes('non-prod') || low.includes('qa') || low.includes('uat');
+    };
+
+    const isAll = selectedCohorts.length === 0 || selectedCohorts.includes('all');
+    const isOnlyDr = !isAll && selectedCohorts.length === 1 && selectedCohorts[0] === 'DR';
+
     const rackStats = {
-      prod: primaryRacks.filter(r => r.cohort.toLowerCase().includes('prod')).length,
-      nonProd: primaryRacks.filter(r => r.cohort === 'Non-Production').length,
+      prod: primaryRacks.filter(r => !isNonProdCohort(r.cohort) && r.cohort.toLowerCase().includes('prod')).length,
+      nonProd: primaryRacks.filter(r => isNonProdCohort(r.cohort) || r.cohort === 'Non-Production').length,
       dr: drRacksCount
     };
 
-    const totalHr = filteredCosts.reduce((acc, c) => acc + c.totalHr, 0);
+    const totalHr = filteredCosts.reduce((acc, c) => {
+      if (isOnlyDr) {
+        return acc + (c.dr?.totalHr || 0);
+      }
+      if (!isAll) {
+        let sum = 0;
+        if (selectedCohorts.includes(c.dbCohort)) sum += c.primary.totalHr;
+        if (selectedCohorts.includes('DR') && c.dr) sum += c.dr.totalHr;
+        return acc + sum;
+      }
+      return acc + c.totalHr;
+    }, 0);
 
     // Cohort Breakdown
-    const cohortBreakdown: Record<string, { dbs: number; storage: number; memory: number; ecpu: number; backup: number; backupGB: number; storageCost: number; memoryCost: number }> = {};
+    const cohortBreakdown: Record<string, { 
+      dbs: number; 
+      storage: number; 
+      memory: number; 
+      ecpu: number; 
+      backup: number; 
+      backupGB: number; 
+      storageCost: number; 
+      memoryCost: number;
+      dbServers: number;
+      storageServers: number;
+      racks: number;
+    }> = {};
     
-    // Always include a DR bucket if we have DR costs
-    if (costs.some(c => c.dr)) {
-      cohortBreakdown["DR"] = { dbs: 0, storage: 0, memory: 0, ecpu: 0, backup: 0, backupGB: 0, storageCost: 0, memoryCost: 0 };
+    // Always include a DR bucket if we have DR costs and filter allows it
+    if (costs.some(c => c.dr) && (isAll || selectedCohorts.includes('DR'))) {
+      cohortBreakdown["DR"] = { dbs: 0, storage: 0, memory: 0, ecpu: 0, backup: 0, backupGB: 0, storageCost: 0, memoryCost: 0, dbServers: 0, storageServers: 0, racks: 0 };
+    }
+
+    // Populate dedicated rack infrastructure counts per cohort (Strict cohort match)
+    if (isDedicated) {
+      applicableRacks.forEach(r => {
+        const cName = r.isDr ? 'DR' : r.cohort;
+        if (!cohortBreakdown[cName]) {
+          cohortBreakdown[cName] = { dbs: 0, storage: 0, memory: 0, ecpu: 0, backup: 0, backupGB: 0, storageCost: 0, memoryCost: 0, dbServers: 0, storageServers: 0, racks: 0 };
+        }
+        cohortBreakdown[cName].dbServers += r.numDbServers;
+        cohortBreakdown[cName].storageServers += r.numStorageServers;
+        cohortBreakdown[cName].racks += 1;
+      });
     }
 
     dbs.forEach(db => {
@@ -648,115 +825,132 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
       if (!costEntry) return; // Skip if filtered out
 
       const cohort = db.cohort;
-      if (!cohortBreakdown[cohort]) {
-        cohortBreakdown[cohort] = { dbs: 0, storage: 0, memory: 0, ecpu: 0, backup: 0, backupGB: 0, storageCost: 0, memoryCost: 0 };
+      if (!cohortBreakdown[cohort] && (isAll || selectedCohorts.includes(cohort))) {
+        cohortBreakdown[cohort] = { dbs: 0, storage: 0, memory: 0, ecpu: 0, backup: 0, backupGB: 0, storageCost: 0, memoryCost: 0, dbServers: 0, storageServers: 0, racks: 0 };
       }
+        
+      const isServerless = settings.model === 'Autonomous-Serverless';
+      const isBaseDb = settings.model === 'Base-DB';
+      const isProdDB = db.cohort.toLowerCase() === 'production';
+      const isDR_DB = db.cohort.toLowerCase() === 'dr';
       
-      // Primary Side
-      cohortBreakdown[cohort].dbs += 1;
-        
-        const isServerless = settings.model === 'Autonomous-Serverless';
-        const isBaseDb = settings.model === 'Base-DB';
-        const isProdDB = db.cohort.toLowerCase() === 'production';
-        const isDR_DB = db.cohort.toLowerCase() === 'dr';
-        
-        let sizedStorageGB = db.allocatedStorageGB;
-        let sizedMemoryMB = db.dbMemoryMB;
-        let sizedBackupGB = db.usedStorageGB;
+      let sizedStorageGB = db.allocatedStorageGB;
+      let sizedMemoryMB = db.dbMemoryMB;
+      let sizedBackupGB = db.usedStorageGB;
 
-        if (isBaseDb) {
-          const ecpuMax = Math.max(4, db.dbVcpu * 2, db.dbMemoryMB / 1024 / 2);
-          const effectiveEcpus = Math.ceil(ecpuMax / 4) * 4;
-          sizedMemoryMB = effectiveEcpus * 2 * 1024;
-          sizedBackupGB = db.usedStorageGB;
-          
-          if (db.allocatedStorageGB <= 40960) {
-            const tiers = [256, 512, 1024, 2048, 4096, 8192, 16384, 24576, 32768, 40960];
-            sizedStorageGB = tiers.find(t => t >= db.allocatedStorageGB) || 40960;
-          } else if (db.usedStorageGB <= 40960) {
-            const tiers = [256, 512, 1024, 2048, 4096, 8192, 16384, 24576, 32768, 40960];
-            sizedStorageGB = tiers.find(t => t >= db.usedStorageGB) || 40960;
-          } else {
-            sizedStorageGB = 40960;
-          }
-        } else if (isServerless) {
-          const multiplier = isProdDB ? 2 : 1;
-          sizedStorageGB = db.allocatedStorageGB * multiplier;
+      if (isBaseDb) {
+        const ecpuMax = Math.max(4, db.dbVcpu * 2, db.dbMemoryMB / 1024 / 2);
+        const effectiveEcpus = Math.ceil(ecpuMax / 4) * 4;
+        sizedMemoryMB = effectiveEcpus * 2 * 1024;
+        sizedBackupGB = db.usedStorageGB;
+        
+        if (db.allocatedStorageGB <= 40960) {
+          const tiers = [256, 512, 1024, 2048, 4096, 8192, 16384, 24576, 32768, 40960];
+          sizedStorageGB = tiers.find(t => t >= db.allocatedStorageGB) || 40960;
+        } else if (db.usedStorageGB <= 40960) {
+          const tiers = [256, 512, 1024, 2048, 4096, 8192, 16384, 24576, 32768, 40960];
+          sizedStorageGB = tiers.find(t => t >= db.usedStorageGB) || 40960;
+        } else {
+          sizedStorageGB = 40960;
         }
+      } else if (isServerless) {
+        const multiplier = isProdDB ? 2 : 1;
+        sizedStorageGB = db.allocatedStorageGB * multiplier;
+      }
 
+      const baseRate = isBaseDb ? settings.baseDbEcpuHr : settings.ecpuHr;
+      const growthFactor = 1 + (settings.backupStorageGrowthPercent / 100);
+      const backupMultiplier = (isServerless && isDR_DB) ? 0 : 1;
+      const finalBackupGB = isBaseDb ? sizedBackupGB : (db.usedStorageGB * growthFactor * backupMultiplier);
+
+      const includePrimary = isAll || selectedCohorts.includes(cohort);
+      const includeDr = (isAll || selectedCohorts.includes('DR')) && !!costEntry.dr;
+
+      if (includePrimary && cohortBreakdown[cohort]) {
+        cohortBreakdown[cohort].dbs += 1;
         cohortBreakdown[cohort].storage += sizedStorageGB;
         cohortBreakdown[cohort].memory += sizedMemoryMB;
-        
-        const baseRate = isBaseDb ? settings.baseDbEcpuHr : settings.ecpuHr;
-        const growthFactor = 1 + (settings.backupStorageGrowthPercent / 100);
-        
         cohortBreakdown[cohort].ecpu += (costEntry.primary.ecpuCostHr / baseRate);
         cohortBreakdown[cohort].backup += costEntry.primary.recoveryCostMonth;
-        
-        const backupMultiplier = (isServerless && isDR_DB) ? 0 : 1;
-        const finalBackupGB = isBaseDb ? sizedBackupGB : (db.usedStorageGB * growthFactor * backupMultiplier);
         cohortBreakdown[cohort].backupGB += finalBackupGB;
-        
-        // Portion infra costs
         cohortBreakdown[cohort].memoryCost += costEntry.primary.dbServerCostHr * 730;
         cohortBreakdown[cohort].storageCost += costEntry.primary.storageServerCostHr * 730;
+      }
 
-        // DR Side - Move to separate DR cohort
-        if (costEntry.dr) {
-          const drCohort = "DR";
-          if (!cohortBreakdown[drCohort]) {
-            cohortBreakdown[drCohort] = { dbs: 0, storage: 0, memory: 0, ecpu: 0, backup: 0, backupGB: 0, storageCost: 0, memoryCost: 0 };
-          }
-          cohortBreakdown[drCohort].dbs += 1;
-          
-          if (isBaseDb) {
-             cohortBreakdown[drCohort].storage += sizedStorageGB;
-             cohortBreakdown[drCohort].memory += sizedMemoryMB;
-             cohortBreakdown[drCohort].ecpu += (costEntry.dr.ecpuCostHr / baseRate);
-             cohortBreakdown[drCohort].backup += costEntry.dr.recoveryCostMonth;
-             cohortBreakdown[drCohort].backupGB += sizedBackupGB;
-          } else if (isServerless) {
-            cohortBreakdown[drCohort].storage += db.allocatedStorageGB * 1;
-            cohortBreakdown[drCohort].memory += db.dbMemoryMB;
-            cohortBreakdown[drCohort].ecpu += (costEntry.dr.ecpuCostHr / baseRate);
-            cohortBreakdown[drCohort].backup += costEntry.dr.recoveryCostMonth;
-            cohortBreakdown[drCohort].backupGB += 0;
-          } else {
-             cohortBreakdown[drCohort].storage += db.allocatedStorageGB;
-             cohortBreakdown[drCohort].memory += db.dbMemoryMB;
-             cohortBreakdown[drCohort].ecpu += (costEntry.dr.ecpuCostHr / baseRate);
-             cohortBreakdown[drCohort].backup += costEntry.dr.recoveryCostMonth;
-             cohortBreakdown[drCohort].backupGB += (db.usedStorageGB * growthFactor);
-          }
-          
-          cohortBreakdown[drCohort].memoryCost += costEntry.dr.dbServerCostHr * 730;
-          cohortBreakdown[drCohort].storageCost += costEntry.dr.storageServerCostHr * 730;
+      // DR Side - Move to separate DR cohort
+      if (includeDr) {
+        const drCohort = "DR";
+        if (!cohortBreakdown[drCohort]) {
+          cohortBreakdown[drCohort] = { dbs: 0, storage: 0, memory: 0, ecpu: 0, backup: 0, backupGB: 0, storageCost: 0, memoryCost: 0, dbServers: 0, storageServers: 0, racks: 0 };
         }
+        cohortBreakdown[drCohort].dbs += 1;
+        
+        if (isBaseDb) {
+           cohortBreakdown[drCohort].storage += sizedStorageGB;
+           cohortBreakdown[drCohort].memory += sizedMemoryMB;
+           cohortBreakdown[drCohort].ecpu += (costEntry.dr.ecpuCostHr / baseRate);
+           cohortBreakdown[drCohort].backup += costEntry.dr.recoveryCostMonth;
+           cohortBreakdown[drCohort].backupGB += sizedBackupGB;
+        } else if (isServerless) {
+          cohortBreakdown[drCohort].storage += db.allocatedStorageGB * 1;
+          cohortBreakdown[drCohort].memory += db.dbMemoryMB;
+          cohortBreakdown[drCohort].ecpu += (costEntry.dr.ecpuCostHr / baseRate);
+          cohortBreakdown[drCohort].backup += costEntry.dr.recoveryCostMonth;
+          cohortBreakdown[drCohort].backupGB += 0;
+        } else {
+           cohortBreakdown[drCohort].storage += db.allocatedStorageGB;
+           cohortBreakdown[drCohort].memory += db.dbMemoryMB;
+           cohortBreakdown[drCohort].ecpu += (costEntry.dr.ecpuCostHr / baseRate);
+           cohortBreakdown[drCohort].backup += costEntry.dr.recoveryCostMonth;
+           cohortBreakdown[drCohort].backupGB += (db.usedStorageGB * growthFactor);
+        }
+        
+        cohortBreakdown[drCohort].memoryCost += costEntry.dr.dbServerCostHr * 730;
+        cohortBreakdown[drCohort].storageCost += costEntry.dr.storageServerCostHr * 730;
+      }
     });
 
-    const totalDbServers = racks.reduce((acc, r) => acc + r.numDbServers, 0);
-    const totalStorageServers = racks.reduce((acc, r) => acc + r.numStorageServers, 0);
-    const totalBackup = Object.values(cohortBreakdown).reduce((acc, c) => acc + c.backup, 0);
-    const totalEcpuValue = Object.values(cohortBreakdown).reduce((acc, c) => acc + c.ecpu, 0);
-    const totalBackupGB = Object.values(cohortBreakdown).reduce((acc, c) => acc + c.backupGB, 0);
+    // Filter racks matching active selectedCohorts (STRICT EQUALITY)
+    const cohortRacks = applicableRacks.filter(r => {
+      if (isAll) return true;
+      const isRackDr = r.isDr || r.cohort === 'DR';
+      if (isRackDr) return selectedCohorts.includes('DR');
+      return selectedCohorts.includes(r.cohort) || r.clusters.some(c => selectedCohorts.includes(c.cohort));
+    });
+
+    const totalDbServers = isDedicated ? cohortRacks.reduce((acc, r) => acc + r.numDbServers, 0) : 0;
+    const totalStorageServers = isDedicated ? cohortRacks.reduce((acc, r) => acc + r.numStorageServers, 0) : 0;
+
+    // Filter cohortBreakdown to strictly selected cohorts when not All
+    const activeCohortEntries = Object.entries(cohortBreakdown).filter(([cName]) => isAll || selectedCohorts.includes(cName));
+
+    const totalBackup = activeCohortEntries.reduce((acc, [, c]) => acc + c.backup, 0);
+    const totalEcpuValue = activeCohortEntries.reduce((acc, [, c]) => acc + c.ecpu, 0);
+    const totalBackupGB = activeCohortEntries.reduce((acc, [, c]) => acc + c.backupGB, 0);
+    const totalDbs = activeCohortEntries.reduce((acc, [, c]) => acc + c.dbs, 0);
+    const drDbsCount = (isAll || selectedCohorts.includes('DR')) ? (cohortBreakdown['DR']?.dbs || 0) : 0;
+    const primaryDbsCount = totalDbs - drDbsCount;
 
     return {
       totalHourly: totalHr,
       totalMonthly: totalHr * 730,
       totalAnnual: totalHr * 730 * 12,
-      totalRacks: primaryRacks.length + drRacksCount,
+      totalRacks: cohortRacks.length,
+      allRacksCount: primaryRacks.length + drRacksCount,
       rackStats,
       totalDbServers,
       totalStorageServers,
       cohortBreakdown,
-      totalDbs: Object.values(cohortBreakdown).reduce((acc, c) => acc + c.dbs, 0),
-      totalStorageTB: (Object.values(cohortBreakdown).reduce((acc, c) => acc + c.storage, 0) / 1024).toFixed(1),
-      totalMemoryTB: (Object.values(cohortBreakdown).reduce((acc, c) => acc + c.memory, 0) / (1024 * 1024)).toFixed(1),
+      totalDbs,
+      primaryDbsCount,
+      drDbsCount,
+      totalStorageTB: (activeCohortEntries.reduce((acc, [, c]) => acc + c.storage, 0) / 1024).toFixed(1),
+      totalMemoryTB: (activeCohortEntries.reduce((acc, [, c]) => acc + c.memory, 0) / (1024 * 1024)).toFixed(1),
       totalEcpu: totalEcpuValue.toFixed(1),
       totalBackup,
       totalBackupGB
     };
-  }, [databases, filteredCosts, racks, cohortFilter, settings]);
+  }, [databases, filteredCosts, workingRacks, racks, selectedCohorts, settings]);
 
   const getAssumptions = () => {
     const list: { title: string; desc: string }[] = [];
@@ -769,6 +963,12 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
       list.push({ title: 'Sizing', desc: 'Based on EMCC unadjusted analysis' });
       list.push({ title: 'Backups', desc: 'Backups for Primary and DR instances utilize Oracle Database Autonomous Recovery Service.' });
       list.push({ title: 'ECPU Rounding', desc: 'ECPU count per database has been rounded to the nearest whole number.' });
+    } else if (settings.model === 'ExaCS-Dedicated-MV') {
+      list.push({ title: 'License Model', desc: 'Bring Your Own License (BYOL)' });
+      list.push({ title: 'Sizing', desc: 'Based on EMCC unadjusted analysis' });
+      list.push({ title: 'Backups', desc: 'Backups for Primary and DR instances utilize Oracle Database Autonomous Recovery Service.' });
+      list.push({ title: 'ECPU Rounding', desc: 'ECPU count per database has been rounded to the nearest whole number.' });
+      list.push({ title: 'MV Infrastructure', desc: 'Multi-VM infrastructure supporting up to 12 VM Clusters per rack ($6.3014/hr DB Server, $5.4795/hr Storage Server).' });
     } else if (settings.model === 'Autonomous-Dedicated') {
       list.push({ title: 'License Model', desc: 'Bring Your Own License (BYOL)' });
       list.push({ title: 'ECPU Profile', desc: `Effective ECPU = ROUNDUP(MAX(2, (${settings.serverlessLowUtilPercent}% × [vCPU × 2] × ${settings.serverlessLowTimePercent}%) + (${settings.serverlessHighUtilPercent}% × [vCPU × 2] × ${settings.serverlessHighTimePercent}%)), 0). This ensures the minimum ECPU is set to 2 and everything is rounded to the nearest whole number.` });
@@ -793,15 +993,61 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
 
   const exportExcel = () => {
     const wb = XLSX.utils.book_new();
+    const isManaged = settings.model === 'Base-DB' || settings.model === 'Autonomous-Serverless';
+    const roundUp = (num: number) => Math.ceil(num * 100) / 100;
 
+    if (isManaged) {
+      // Base DB and Autonomous Serverless: Only show the list of databases
+      const dbData = filteredCosts.map(cost => {
+        const dbSource = databases.find(d => d.id === cost.dbId);
+        const ecpuPrimary = cost.primary.ecpuCostHr / settings.ecpuHr;
+
+        return {
+          'Database Name': cost.dbName,
+          'Cohort': cost.dbCohort,
+          'Infra Model': cost.model,
+          'vCPU': dbSource?.dbVcpu || 0,
+          'Effective ECPU': roundUp(ecpuPrimary),
+          'Memory (MB)': dbSource?.dbMemoryMB || 0,
+          'Allocated Storage (GB)': dbSource?.allocatedStorageGB || 0,
+          'Used Storage (GB)': dbSource?.usedStorageGB || 0,
+          'Monthly Cost ($)': roundUp(cost.totalHr * 730),
+          'Annual Cost ($)': roundUp(cost.totalHr * 730 * 12)
+        };
+      });
+
+      const ws = XLSX.utils.json_to_sheet(dbData);
+      const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+      for (let R = range.s.r + 1; R <= range.e.r; ++R) {
+        [8, 9].forEach(C => {
+          const cell = ws[XLSX.utils.encode_cell({ c: C, r: R })];
+          if (cell && cell.t === 'n') cell.z = "$#,##0.00";
+        });
+      }
+
+      // Append Assumptions at bottom
+      const lastRow = range.e.r;
+      const assumptionsAOA = [
+        [],
+        ["ASSUMPTIONS & PRICING LOGIC"],
+        ...getAssumptions().map(a => [a.title, a.desc])
+      ];
+      XLSX.utils.sheet_add_aoa(ws, assumptionsAOA, { origin: { r: lastRow + 2, c: 0 } });
+      XLSX.utils.book_append_sheet(wb, ws, "Database Inventory");
+
+      const assumptionData = getAssumptions().map(a => ({ Feature: a.title, Assumption: a.desc }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(assumptionData), "Assumptions");
+
+      XLSX.writeFile(wb, `Oracle_Cloud_Analysis_${settings.model}.xlsx`);
+      return;
+    }
+
+    // Dedicated Models (ExaCS-Dedicated, ExaCS-Dedicated-MV, Autonomous-Dedicated)
     // Sheet 1: Cost Analysis
     const costData = filteredCosts.map(cost => {
       const dbSource = databases.find(d => d.id === cost.dbId);
       const ecpuPrimary = cost.primary.ecpuCostHr / settings.ecpuHr;
       const ecpuDR = cost.dr ? (cost.dr.ecpuCostHr / settings.ecpuHr) : 0;
-      
-      // Rounding up to 2 decimals as "nearest decimal"
-      const roundUp = (num: number) => Math.ceil(num * 100) / 100;
 
       return {
         'DB Name': cost.dbName,
@@ -823,7 +1069,6 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
     // Format currency columns and ensure numeric type
     const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
     for (let R = range.s.r + 1; R <= range.e.r; ++R) {
-      // Columns: Primary Total $/Hr (5), Primary Monthly $ (6), DR Monthly $ (9), Total Annual Estimate $ (10)
       [5, 6, 9, 10].forEach(C => {
         const cell = ws[XLSX.utils.encode_cell({ c: C, r: R })];
         if (cell && cell.t === 'n') {
@@ -843,40 +1088,35 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
 
     XLSX.utils.book_append_sheet(wb, ws, "Cost Analysis");
 
-    // Sheet 2: Assumptions (Separated as requested before, but now also at bottom of Sheet 1)
+    // Sheet 2: Assumptions
     const assumptionData = getAssumptions().map(a => ({ Feature: a.title, Assumption: a.desc }));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(assumptionData), "Assumptions Detailed");
 
     // Sheet 3: Infrastructure Details
     const infraDetails: any[] = [];
-    const isManaged = settings.model === 'Base-DB' || settings.model === 'Autonomous-Serverless';
-    
-    if (isManaged) {
-      filteredRacks.forEach(rack => {
-        rack.clusters.forEach(cluster => {
-          cluster.databases.forEach(db => {
-            infraDetails.push({ 
-              'Database Name': db.dbName, 
-              'Cohort': db.cohort, 
-              'vCPU': db.dbVcpu, 
-              'Memory': `${db.dbMemoryMB} MB`, 
-              'Storage': `${db.allocatedStorageGB} GB`,
-              'Infrastructure': 'Managed'
-            });
+    filteredRacks.forEach(rack => {
+      infraDetails.push({ 
+        Type: 'RACK', 
+        ID: rack.id, 
+        Cohort: rack.isDr ? 'DR' : rack.cohort, 
+        Nodes: rack.numDbServers, 
+        Cells: rack.numStorageServers,
+        Role: rack.isDr ? 'DR Standby Infrastructure' : 'Primary Infrastructure'
+      });
+      rack.clusters.forEach(cluster => {
+        infraDetails.push({ Type: '  CLUSTER', ID: cluster.name, Memory: `${(cluster.totalMemoryMB/1024).toFixed(1)} GB`, Storage: `${cluster.totalAllocatedGB} GB` });
+        cluster.databases.forEach(db => {
+          infraDetails.push({ 
+            Type: '    DATABASE', 
+            ID: db.dbName, 
+            vCPU: db.dbVcpu, 
+            Memory: `${db.dbMemoryMB} MB`, 
+            Storage: `${db.allocatedStorageGB} GB`,
+            Role: rack.isDr ? 'DR Standby Database' : 'Primary Database'
           });
         });
       });
-    } else {
-      filteredRacks.forEach(rack => {
-        infraDetails.push({ Type: 'RACK', ID: rack.id, Cohort: rack.cohort, Nodes: rack.numDbServers, Cells: rack.numStorageServers });
-        rack.clusters.forEach(cluster => {
-          infraDetails.push({ Type: '  CLUSTER', ID: cluster.name, Memory: `${(cluster.totalMemoryMB/1024).toFixed(1)} GB`, Storage: `${cluster.totalAllocatedGB} GB` });
-          cluster.databases.forEach(db => {
-            infraDetails.push({ Type: '    DATABASE', ID: db.dbName, vCPU: db.dbVcpu, Memory: `${db.dbMemoryMB} MB`, Storage: `${db.allocatedStorageGB} GB` });
-          });
-        });
-      });
-    }
+    });
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(infraDetails), "Infrastructure Details");
 
     XLSX.writeFile(wb, `Oracle_Cloud_Analysis_${settings.model}.xlsx`);
@@ -885,7 +1125,54 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
   const exportPDF = () => {
     const doc = new jsPDF();
     const roundUp = (num: number) => (Math.ceil(num * 100) / 100).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+    const isManaged = settings.model === 'Base-DB' || settings.model === 'Autonomous-Serverless';
     
+    if (isManaged) {
+      // Base DB and Autonomous Serverless: only show the list of databases and assumptions
+      doc.setFontSize(18);
+      doc.text(`Database Inventory - ${settings.model}`, 14, 20);
+      doc.setFontSize(10);
+      doc.text(`Exported on: ${new Date().toLocaleDateString()}`, 14, 28);
+
+      const dbRows = filteredCosts.map(cost => {
+        const dbSource = databases.find(d => d.id === cost.dbId);
+        const ecpuPrimary = cost.primary.ecpuCostHr / settings.ecpuHr;
+        return [
+          cost.dbName,
+          cost.dbCohort,
+          `${dbSource?.dbVcpu || 0} vC (${Math.ceil(ecpuPrimary)} ECPU)`,
+          `${(dbSource?.dbMemoryMB || 0) / 1024} GB`,
+          `${dbSource?.allocatedStorageGB || 0} GB`,
+          `$${roundUp(cost.totalHr * 730)}`,
+          `$${roundUp(cost.totalHr * 8760)}`
+        ];
+      });
+
+      autoTable(doc, {
+        startY: 34,
+        head: [['Database Name', 'Cohort', 'Compute', 'Memory', 'Storage', 'Monthly ($)', 'Annual ($)']],
+        body: dbRows,
+        theme: 'grid',
+        styles: { fontSize: 8 },
+        headStyles: { fillColor: [56, 189, 248], textColor: 255 }
+      });
+
+      const nextY = (doc as any).lastAutoTable.finalY + 12;
+      doc.setFontSize(12);
+      doc.text("Model Assumptions & Sizing", 14, nextY);
+      autoTable(doc, {
+        startY: nextY + 4,
+        head: [['Feature', 'Assumption']],
+        body: getAssumptions().map(a => [a.title, a.desc]),
+        theme: 'plain',
+        styles: { fontSize: 8 }
+      });
+
+      doc.save(`Oracle_Cloud_Analysis_${settings.model}.pdf`);
+      return;
+    }
+
+    // Dedicated Models (ExaCS-Dedicated, ExaCS-Dedicated-MV, Autonomous-Dedicated)
     // Page 1: Cost Summary
     doc.setFontSize(18);
     doc.text(`Inventory Analysis - ${settings.model}`, 14, 20);
@@ -918,29 +1205,21 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
 
     doc.addPage();
     // Page 2: Infrastructure
-    const isManaged = settings.model === 'Base-DB' || settings.model === 'Autonomous-Serverless';
-    doc.text(isManaged ? "Database Inventory (Managed Infrastructure)" : "Infrastructure Hierarchy (Racks > Clusters > DBs)", 14, 20);
+    doc.text("Infrastructure Hierarchy (Racks > Clusters > DBs)", 14, 20);
     const pdfBody: any[] = [];
     
-    if (isManaged) {
-      filteredRacks.forEach(r => {
-        r.clusters.forEach(c => {
-          c.databases.forEach(db => {
-            pdfBody.push([db.dbName, db.cohort, `${db.dbVcpu} vC`, `${db.allocatedStorageGB} GB`]);
-          });
+    filteredRacks.forEach(r => {
+      const rackLabel = r.isDr 
+        ? `RACK: ${r.id} (Disaster Recovery Standby) | Nodes: ${r.numDbServers} | Cells: ${r.numStorageServers}` 
+        : `RACK: ${r.id} (${r.cohort}) | Nodes: ${r.numDbServers} | Cells: ${r.numStorageServers}`;
+      pdfBody.push([{ content: rackLabel, colSpan: 4, styles: { fillColor: r.isDr ? [16, 185, 129] : [56, 189, 248], textColor: 255 } }]);
+      r.clusters.forEach(c => {
+        pdfBody.push([{ content: `  Cluster: ${c.name}`, colSpan: 4, styles: { fillColor: [240, 249, 255] } }]);
+        c.databases.forEach(db => {
+          pdfBody.push(['', `    ${db.dbName}${r.isDr ? ' (DR Standby)' : ''}`, `${db.dbVcpu} vC`, `${db.allocatedStorageGB} GB`]);
         });
       });
-    } else {
-      filteredRacks.forEach(r => {
-        pdfBody.push([{ content: `RACK: ${r.id} (${r.cohort}) | Nodes: ${r.numDbServers} | Cells: ${r.numStorageServers}`, colSpan: 4, styles: { fillColor: [56, 189, 248], textColor: 255 } }]);
-        r.clusters.forEach(c => {
-          pdfBody.push([{ content: `  Cluster: ${c.name}`, colSpan: 4, styles: { fillColor: [240, 249, 255] } }]);
-          c.databases.forEach(db => {
-            pdfBody.push(['', `    ${db.dbName}`, `${db.dbVcpu} vC`, `${db.allocatedStorageGB} GB`]);
-          });
-        });
-      });
-    }
+    });
 
     autoTable(doc, {
       startY: 25,
@@ -976,27 +1255,105 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
             </label>
             <select 
               value={settings.model}
-              onChange={(e) => setSettings({ ...settings, model: e.target.value as InfraModel })}
-              className="bg-slate-900 border border-white/10 rounded-xl px-4 py-2 text-sm text-white outline-none focus:ring-1 focus:ring-sky-500 cursor-pointer w-[200px]"
+              onChange={(e) => handleModelChange(e.target.value as InfraModel)}
+              className="bg-slate-900 border border-white/10 rounded-xl px-4 py-2 text-sm text-white outline-none focus:ring-1 focus:ring-sky-500 cursor-pointer w-[230px]"
             >
               <option value="ExaCS-Dedicated">ExaCS Dedicated</option>
+              <option value="ExaCS-Dedicated-MV">ExaCS Dedicated - MV</option>
               <option value="Autonomous-Dedicated">Autonomous Dedicated</option>
               <option value="Autonomous-Serverless">Autonomous Serverless</option>
               <option value="Base-DB">Base DB</option>
             </select>
           </div>
 
-          <div className="space-y-2">
+          {/* Multi-Select Cohort Filter */}
+          <div className="space-y-2 relative" ref={cohortDropdownRef}>
             <label className="text-[10px] font-mono uppercase tracking-widest text-slate-500 flex items-center gap-2">
-              <Filter className="w-3 h-3" /> Cohort
+              <Filter className="w-3 h-3 text-sky-400" /> Cohort ({isAllCohorts ? 'All' : selectedCohorts.length})
             </label>
-            <select 
-              value={cohortFilter}
-              onChange={(e) => setCohortFilter(e.target.value)}
-              className="bg-slate-900 border border-white/10 rounded-xl px-4 py-2 text-sm text-white outline-none focus:ring-1 focus:ring-sky-500 cursor-pointer"
+            <button
+              type="button"
+              onClick={() => setIsCohortDropdownOpen(!isCohortDropdownOpen)}
+              className="bg-slate-900 border border-white/10 hover:border-sky-500/50 rounded-xl px-4 py-2 text-sm text-white outline-none focus:ring-1 focus:ring-sky-500 flex items-center justify-between gap-3 min-w-[210px] cursor-pointer transition-all"
             >
-              {cohorts.map(c => <option key={c} value={c}>{c === 'all' ? 'All Cohorts' : c}</option>)}
-            </select>
+              <div className="flex items-center gap-2 truncate">
+                <span className="font-medium text-xs text-slate-200 truncate">{cohortButtonLabel}</span>
+                {!isAllCohorts && (
+                  <span className="bg-sky-500/20 text-sky-400 text-[10px] px-1.5 py-0.5 rounded-full font-mono font-bold">
+                    {selectedCohorts.length}
+                  </span>
+                )}
+              </div>
+              <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${isCohortDropdownOpen ? 'rotate-180' : ''}`} />
+            </button>
+
+            {isCohortDropdownOpen && (
+              <div className="absolute top-full left-0 mt-2 bg-slate-900/95 backdrop-blur-md border border-white/10 rounded-2xl shadow-2xl p-2 z-[120] min-w-[250px] space-y-1">
+                <div className="flex items-center justify-between px-2 py-1.5 border-b border-white/5">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">Filter Cohorts</span>
+                  <div className="flex items-center gap-2 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={selectAllCohorts}
+                      className="text-sky-400 hover:text-sky-300 font-semibold cursor-pointer"
+                    >
+                      Select All
+                    </button>
+                    <span className="text-slate-600">|</span>
+                    <button
+                      type="button"
+                      onClick={clearCohortSelection}
+                      className="text-slate-400 hover:text-slate-300 cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </div>
+
+                <div className="max-h-[220px] overflow-y-auto space-y-0.5 py-1">
+                  <div
+                    onClick={() => toggleCohort('all')}
+                    className={`flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs cursor-pointer transition-colors ${isAllCohorts ? 'bg-sky-500/15 text-sky-300 font-medium' : 'text-slate-300 hover:bg-white/5'}`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isAllCohorts}
+                      onChange={() => {}}
+                      className="rounded border-slate-700 text-sky-500 focus:ring-0 cursor-pointer pointer-events-none"
+                    />
+                    <span>All Cohorts</span>
+                  </div>
+
+                  <div className="h-px bg-white/5 my-1" />
+
+                  {availableCohorts.map(c => {
+                    const isChecked = !isAllCohorts && selectedCohorts.includes(c);
+                    const dbCount = c === 'DR' 
+                      ? costs.filter(cost => !!cost.dr).length
+                      : databases.filter(d => d.cohort === c).length;
+
+                    return (
+                      <div
+                        key={c}
+                        onClick={() => toggleCohort(c)}
+                        className={`flex items-center justify-between px-3 py-2 rounded-xl text-xs cursor-pointer transition-colors ${isChecked ? 'bg-sky-500/15 text-sky-300 font-medium' : 'text-slate-300 hover:bg-white/5'}`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => {}}
+                            className="rounded border-slate-700 text-sky-500 focus:ring-0 cursor-pointer pointer-events-none"
+                          />
+                          <span className={c === 'DR' ? 'text-emerald-400 font-medium' : ''}>{c}</span>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-500">{dbCount} DBs</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="space-y-2 flex-1 min-w-[300px] relative">
@@ -1083,7 +1440,13 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
             <p className="text-slate-500 text-[9px] font-mono uppercase tracking-widest font-semibold pb-2 mb-2 border-b border-white/5">DB / Storage Nodes</p>
             <div className="space-y-1">
               <p className="text-xl font-bold text-white">{stats.totalDbServers} / {stats.totalStorageServers}</p>
-              <p className="text-[10px] text-slate-500 font-mono">Total Infrastructure</p>
+              <p className="text-[10px] text-slate-500 font-mono">
+                {isAllCohorts 
+                  ? `Total Infra (${stats.totalRacks} ${stats.totalRacks === 1 ? 'Rack' : 'Racks'})` 
+                  : selectedCohorts.length === 1 && selectedCohorts[0] === 'DR'
+                    ? `DR Standby (${stats.totalRacks} ${stats.totalRacks === 1 ? 'Rack' : 'Racks'})`
+                    : `${cohortButtonLabel} (${stats.totalRacks} ${stats.totalRacks === 1 ? 'Rack' : 'Racks'})`}
+              </p>
             </div>
           </div>
         )}
@@ -1091,7 +1454,19 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
           <p className="text-slate-500 text-[9px] font-mono uppercase tracking-widest font-semibold flex items-center gap-2 border-b border-white/5 pb-2 mb-2">
             <DbIcon className="w-3 h-3 text-sky-400" /> DBs
           </p>
-          <p className="text-xl font-bold text-white">{stats.totalDbs}</p>
+          <div>
+            <p className="text-xl font-bold text-white">{stats.totalDbs}</p>
+            {stats.drDbsCount > 0 && isAllCohorts && (
+              <p className="text-[9px] text-slate-400 font-mono mt-0.5">
+                {stats.primaryDbsCount} Primary + {stats.drDbsCount} DR Standby
+              </p>
+            )}
+            {!isAllCohorts && selectedCohorts.includes('DR') && (
+              <p className="text-[9px] text-emerald-400 font-mono mt-0.5">
+                {selectedCohorts.length === 1 ? 'Standby DR Databases' : `Includes ${stats.drDbsCount} DR Standby`}
+              </p>
+            )}
+          </div>
         </div>
         <div className="glass-card p-4 flex flex-col justify-between min-h-[100px]">
           <p className="text-slate-500 text-[9px] font-mono uppercase tracking-widest font-semibold flex items-center gap-2 border-b border-white/5 pb-2 mb-2 text-nowrap">
@@ -1122,7 +1497,9 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
               <p className="text-[10px] text-slate-500 font-mono">{(stats.totalBackupGB / 1024).toFixed(1)} TB</p>
             </div>
             <div className="flex flex-wrap gap-x-2 text-[8px] font-mono text-slate-500">
-              {Object.entries(stats.cohortBreakdown).map(([cohort, data]) => {
+              {Object.entries(stats.cohortBreakdown)
+                .filter(([cohort]) => isAllCohorts || selectedCohorts.includes(cohort))
+                .map(([cohort, data]) => {
                 const breakdown = data as { backup: number; backupGB: number };
                 return (
                   <span key={cohort}>{cohort.split(' ').map(w => w[0]).join('')}: ${breakdown.backup.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
@@ -1150,6 +1527,7 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
             <thead>
               <tr className="bg-white/[0.02] border-b border-white/10 text-slate-500">
                 <th className="px-6 py-3 font-mono uppercase">Cohort Name</th>
+                {isDedicatedModel && <th className="px-6 py-3 font-mono uppercase text-right">DB / Storage Nodes</th>}
                 <th className="px-6 py-3 font-mono uppercase text-right">Databases</th>
                 <th className="px-6 py-3 font-mono uppercase text-right">ECPUs</th>
                 <th className="px-6 py-3 font-mono uppercase text-right">Backup Storage</th>
@@ -1159,7 +1537,7 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
             </thead>
             <tbody className="divide-y divide-white/5">
               {Object.entries(stats.cohortBreakdown)
-                .filter(([cohort]) => cohortFilter === 'all' || cohortFilter === cohort)
+                .filter(([cohort]) => isAllCohorts || selectedCohorts.includes(cohort))
                 .sort(([a], [b]) => {
                   // Custom sort: Production first, then DR, then others alphabetically
                   if (a === 'Production') return -1;
@@ -1169,12 +1547,20 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
                   return a.localeCompare(b);
                 })
                 .map(([cohort, data]) => {
-                const cData = data as { dbs: number; ecpu: number; backup: number; memory: number; storage: number; backupGB: number; storageCost: number; memoryCost: number };
+                const cData = data as { dbs: number; ecpu: number; backup: number; memory: number; storage: number; backupGB: number; storageCost: number; memoryCost: number; dbServers?: number; storageServers?: number; racks?: number };
                 return (
                  <tr key={cohort} className={cohort === 'DR' ? 'bg-emerald-500/[0.03]' : 'hover:bg-white/[0.03]'}>
                    <td className="px-6 py-3 font-bold text-slate-200">
                      <span className={cohort === 'DR' ? 'text-emerald-400 italic' : ''}>{cohort}</span>
                    </td>
+                   {isDedicatedModel && (
+                     <td className="px-6 py-3 text-right">
+                       <div className="flex flex-col">
+                         <span className="text-white font-bold font-mono">{cData.dbServers ?? 0} / {cData.storageServers ?? 0}</span>
+                         <span className="text-[9px] text-slate-500 font-mono">({cData.racks ?? 0} {(cData.racks ?? 0) === 1 ? 'Rack' : 'Racks'})</span>
+                       </div>
+                     </td>
+                   )}
                    <td className="px-6 py-3 text-right text-slate-400">{cData.dbs}</td>
                    <td className="px-6 py-3 text-right">
                       <div className="flex flex-col">
@@ -1277,7 +1663,16 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
                       </button>
                     )}
                   </div>
-                  <div className="flex gap-3">
+                  <div className="flex items-center gap-3">
+                    {(settings.model === 'ExaCS-Dedicated-MV' || settings.model === 'ExaCS-Dedicated') && (
+                      <button 
+                        onClick={handleAutoPackRacks}
+                        title={`Consolidate clusters into racks with up to ${settings.model === 'ExaCS-Dedicated-MV' ? '12' : '8'} clusters per rack`}
+                        className="px-3 py-1.5 bg-white/5 text-sky-400 border border-sky-500/20 rounded-xl text-xs font-bold hover:bg-sky-500/10 transition-all"
+                      >
+                        Auto-Pack Racks ({settings.model === 'ExaCS-Dedicated-MV' ? 'Max 12' : 'Max 8'})
+                      </button>
+                    )}
                     {workingRacks !== committedRacks && (
                       <>
                         <button 
@@ -1343,7 +1738,16 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
                       </button>
                     )}
                   </div>
-                  <div className="flex gap-3">
+                  <div className="flex items-center gap-3">
+                    {(settings.model === 'ExaCS-Dedicated-MV' || settings.model === 'ExaCS-Dedicated') && (
+                      <button 
+                        onClick={handleAutoPackRacks}
+                        title={`Consolidate clusters into racks with up to ${settings.model === 'ExaCS-Dedicated-MV' ? '12' : '8'} clusters per rack`}
+                        className="px-3 py-1.5 bg-white/5 text-sky-400 border border-sky-500/20 rounded-xl text-xs font-bold hover:bg-sky-500/10 transition-all"
+                      >
+                        Auto-Pack Racks ({settings.model === 'ExaCS-Dedicated-MV' ? 'Max 12' : 'Max 8'})
+                      </button>
+                    )}
                     {workingRacks !== committedRacks && (
                       <>
                         <button 

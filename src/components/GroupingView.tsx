@@ -284,7 +284,8 @@ function RackContainer({ rack, isExpanded, toggleRack, addCluster, addDbToCluste
   const totalDbs = rack.clusters.reduce((acc, c) => acc + c.databases.length, 0);
 
   return (
-    <div ref={setNodeRef} className={`glass rounded-3xl border border-white/10 overflow-hidden shadow-2xl relative group transition-all ${isOver ? 'ring-2 ring-sky-500 shadow-sky-500/20' : ''}`}>
+    <div ref={setNodeRef} className={`glass rounded-3xl border ${rack.isDr ? 'border-emerald-500/20' : 'border-white/10'} overflow-hidden shadow-2xl relative group transition-all ${isOver ? 'ring-2 ring-sky-500 shadow-sky-500/20' : ''}`}>
+      {rack.isDr && <div className="h-1 bg-emerald-500/50 w-full" />}
       {/* Rack Header */}
       <div 
         onClick={() => toggleRack(rack.id)}
@@ -299,22 +300,28 @@ function RackContainer({ rack, isExpanded, toggleRack, addCluster, addDbToCluste
               {isSelected && <div className="w-3 h-3 bg-white rounded-sm" />}
             </div>
           )}
-          <div className="w-10 h-10 bg-sky-500 rounded-xl flex items-center justify-center text-white font-mono font-bold shadow-[0_0_15px_rgba(56,189,248,0.4)]">
+          <div className={`w-10 h-10 ${rack.isDr ? 'bg-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.4)]' : 'bg-sky-500 shadow-[0_0_15px_rgba(56,189,248,0.4)]'} rounded-xl flex items-center justify-center text-white font-mono font-bold`}>
             {rack.id.includes('-') ? rack.id.split('-').pop() : 'NP'}
           </div>
           <div>
             <h3 className="text-xl font-bold tracking-tight text-white flex items-center gap-3 text-nowrap overflow-hidden">
               {rack.id.toUpperCase()}
-              {rack.isDr && <span className="text-[10px] text-emerald-500/60 font-normal tracking-widest">(DISASTER RECOVERY)</span>}
+              {rack.isDr && (
+                <span className="text-[10px] text-emerald-400 font-mono tracking-widest px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30">
+                  DR STANDBY
+                </span>
+              )}
               {isExpanded ? <ChevronUp className="w-4 h-4 text-slate-600" /> : <ChevronDown className="w-4 h-4 text-slate-600" />}
             </h3>
             <div className="flex items-center gap-2 mt-1">
               <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                rack.cohort.toLowerCase().includes('prod') 
-                  ? 'bg-red-500/20 text-red-400 border border-red-500/30' 
-                  : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                rack.isDr || rack.cohort === 'DR'
+                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                  : rack.cohort.toLowerCase().includes('prod') 
+                    ? 'bg-red-500/20 text-red-400 border border-red-500/30' 
+                    : 'bg-blue-500/20 text-blue-400 border border-blue-500/30'
               }`}>
-                {rack.cohort}
+                {rack.isDr ? 'DR' : rack.cohort}
               </span>
               <span className="text-xs text-slate-500 font-mono">X11M ARCHITECTURE</span>
             </div>

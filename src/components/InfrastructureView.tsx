@@ -191,7 +191,7 @@ function InfrastructureRack({
       }}
       className={`glass-card hover:bg-white/[0.03] transition-all border-white/5 relative overflow-hidden flex flex-col ${isOver ? 'ring-2 ring-sky-500 shadow-sky-500/20' : ''}`}
     >
-      <div className="h-2 bg-sky-500/50 absolute top-0 left-0 right-0" />
+      <div className={`h-2 absolute top-0 left-0 right-0 ${rack.isDr ? 'bg-emerald-500/60' : 'bg-sky-500/50'}`} />
       
       <div 
         className="p-5 flex flex-col flex-1 cursor-pointer"
@@ -210,6 +210,11 @@ function InfrastructureRack({
             <div>
               <h4 className="font-mono font-bold text-sky-400 flex items-center gap-2">
                 {rack.id.toUpperCase()}
+                {rack.isDr && (
+                  <span className="text-[8px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-sans tracking-normal">
+                    DR STANDBY
+                  </span>
+                )}
                 {isExpanded ? <ChevronUp className="w-3 h-3 text-slate-600" /> : <ChevronDown className="w-3 h-3 text-slate-600" />}
               </h4>
               <p className="text-[9px] text-slate-500 font-mono uppercase tracking-widest">
@@ -217,7 +222,7 @@ function InfrastructureRack({
               </p>
             </div>
           </div>
-          <Server className="w-5 h-5 text-slate-700" title="Rack Server" />
+          <Server className={`w-5 h-5 ${rack.isDr ? 'text-emerald-500/60' : 'text-slate-700'}`} title="Rack Server" />
         </div>
 
         <AnimatePresence>
@@ -426,7 +431,13 @@ export function InfrastructureView({
     );
   }
 
-  const cohorts = Array.from(new Set(racks.map(r => r.cohort)));
+  const cohorts = Array.from(new Set(racks.map(r => r.cohort))).sort((a, b) => {
+    if (a.toLowerCase().includes('prod') && !a.toLowerCase().includes('non')) return -1;
+    if (b.toLowerCase().includes('prod') && !b.toLowerCase().includes('non')) return 1;
+    if (a === 'DR') return -1;
+    if (b === 'DR') return 1;
+    return a.localeCompare(b);
+  });
 
   const toggleRack = (id: string) => {
     setExpandedRacks(prev => ({ ...prev, [id]: !prev[id] }));
@@ -450,14 +461,19 @@ export function InfrastructureView({
         {cohorts.map(cohortName => {
           const cohortRacks = racks.filter(r => r.cohort === cohortName);
           const isNonProd = cohortName === 'Non-Production';
+          const isDR = cohortName === 'DR';
 
           return (
             <div key={cohortName} className="space-y-6">
               <div className="flex items-center gap-4">
                 <span className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest ${
-                  isNonProd ? 'bg-emerald-500/20 text-emerald-400' : 'bg-red-500/20 text-red-400'
-                } border ${isNonProd ? 'border-emerald-500/30' : 'border-red-500/30'}`}>
-                  {cohortName} Deployment
+                  isDR 
+                    ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                    : isNonProd 
+                      ? 'bg-blue-500/20 text-blue-400 border-blue-500/30' 
+                      : 'bg-red-500/20 text-red-400 border-red-500/30'
+                } border`}>
+                  {isDR ? 'Disaster Recovery (DR) Standby Deployment' : `${cohortName} Deployment`}
                 </span>
                 <div className="h-px flex-1 bg-white/10" />
               </div>

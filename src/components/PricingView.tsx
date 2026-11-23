@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { Calculator, Table, Hash, Settings2, Save, Info, RefreshCw, Layers } from 'lucide-react';
-import { DbCost, PricingSettings, Database } from '../types';
+import React, { useState, useEffect } from 'react';
+import { Calculator, Table, Hash, Settings2, Save, Info, RefreshCw, Layers, Box, CheckCircle2 } from 'lucide-react';
+import { DbCost, PricingSettings, Database, InfraModel, CONSTANTS, DEFAULT_SETTINGS } from '../types';
 
 interface PricingViewProps {
   costs: DbCost[];
@@ -14,12 +14,40 @@ export function PricingView({ costs, databases, setDatabases, settings, setSetti
   const [localSettings, setLocalSettings] = useState(settings);
   const [isEditing, setIsEditing] = useState(false);
 
+  useEffect(() => {
+    if (!isEditing) {
+      setLocalSettings(settings);
+    }
+  }, [settings, isEditing]);
+
   const totalMonthly = costs.reduce((acc, c) => acc + (c.totalHr * 730), 0);
   const totalAnnual = costs.reduce((acc, c) => acc + (c.totalHr * 8760), 0);
 
   const handleSave = () => {
     setSettings(localSettings);
     setIsEditing(false);
+  };
+
+  const handleSwitchModel = (newModel: InfraModel) => {
+    let newDbServerHr = settings.dbServerHr;
+    let newStorageServerHr = settings.storageServerHr;
+
+    if (newModel === 'ExaCS-Dedicated-MV') {
+      newDbServerHr = settings.mvDbServerHr ?? CONSTANTS.MV_PRICING.DB_SERVER_HR;
+      newStorageServerHr = settings.mvStorageServerHr ?? CONSTANTS.MV_PRICING.STORAGE_SERVER_HR;
+    } else if (newModel === 'ExaCS-Dedicated' || newModel === 'Autonomous-Dedicated') {
+      newDbServerHr = settings.dbServerHr || DEFAULT_SETTINGS.dbServerHr;
+      newStorageServerHr = settings.storageServerHr || DEFAULT_SETTINGS.storageServerHr;
+    }
+
+    setSettings({
+      ...settings,
+      model: newModel,
+      dbServerHr: newDbServerHr,
+      storageServerHr: newStorageServerHr,
+      mvDbServerHr: settings.mvDbServerHr ?? CONSTANTS.MV_PRICING.DB_SERVER_HR,
+      mvStorageServerHr: settings.mvStorageServerHr ?? CONSTANTS.MV_PRICING.STORAGE_SERVER_HR
+    });
   };
 
   const toggleDr = (dbId: string) => {
@@ -40,26 +68,44 @@ export function PricingView({ costs, databases, setDatabases, settings, setSetti
           <Calculator className="w-32 h-32 text-sky-400" />
         </div>
         <div className="relative z-10">
-          <div className="flex justify-between items-center mb-8">
+          <div className="flex flex-wrap justify-between items-center gap-4 mb-8">
             <div className="flex items-center gap-3">
               <Settings2 className="w-4 h-4 text-sky-400" />
               <h3 className="text-[10px] font-mono uppercase tracking-widest text-sky-400">Pricing Logic & Assumptions</h3>
             </div>
-            {!isEditing ? (
-              <button 
-                onClick={() => setIsEditing(true)}
-                className="text-[10px] font-mono uppercase tracking-widest text-sky-400 hover:text-white transition-colors bg-white/5 px-3 py-1 rounded-lg border border-white/10"
-              >
-                Edit Assumptions
-              </button>
-            ) : (
-              <button 
-                onClick={handleSave}
-                className="text-[10px] font-mono uppercase tracking-widest text-emerald-400 hover:text-white transition-colors bg-emerald-500/10 px-3 py-1 rounded-lg border border-emerald-500/20 flex items-center gap-2"
-              >
-                <Save className="w-3 h-3" /> Save Changes
-              </button>
-            )}
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2 bg-white/5 px-3 py-1.5 rounded-xl border border-white/10">
+                <Box className="w-3.5 h-3.5 text-sky-400" />
+                <span className="text-[10px] font-mono uppercase text-slate-400">Active Model:</span>
+                <select
+                  value={settings.model}
+                  onChange={(e) => handleSwitchModel(e.target.value as InfraModel)}
+                  className="bg-slate-900 border border-white/10 rounded-lg px-2.5 py-1 text-xs text-white outline-none cursor-pointer focus:ring-1 focus:ring-sky-500 font-semibold"
+                >
+                  <option value="ExaCS-Dedicated">ExaCS Dedicated</option>
+                  <option value="ExaCS-Dedicated-MV">ExaCS Dedicated - MV</option>
+                  <option value="Autonomous-Dedicated">Autonomous Dedicated</option>
+                  <option value="Autonomous-Serverless">Autonomous Serverless</option>
+                  <option value="Base-DB">Base DB</option>
+                </select>
+              </div>
+
+              {!isEditing ? (
+                <button 
+                  onClick={() => setIsEditing(true)}
+                  className="text-[10px] font-mono uppercase tracking-widest text-sky-400 hover:text-white transition-colors bg-white/5 px-3 py-1.5 rounded-lg border border-white/10"
+                >
+                  Edit Assumptions
+                </button>
+              ) : (
+                <button 
+                  onClick={handleSave}
+                  className="text-[10px] font-mono uppercase tracking-widest text-emerald-400 hover:text-white transition-colors bg-emerald-500/10 px-3 py-1.5 rounded-lg border border-emerald-500/20 flex items-center gap-2"
+                >
+                  <Save className="w-3 h-3" /> Save Changes
+                </button>
+              )}
+            </div>
           </div>
           
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8">
@@ -214,49 +260,171 @@ export function PricingView({ costs, databases, setDatabases, settings, setSetti
             </div>
           </div>
           
-          {settings.model !== 'Autonomous-Serverless' && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-8 mt-8 pt-8 border-t border-white/5">
-              <div className="space-y-2">
-                <p className="text-[10px] text-slate-500 font-mono uppercase tracking-widest">DB Server $/hr</p>
-                {!isEditing ? (
-                  <p className="text-xl font-bold text-white">${settings.dbServerHr.toFixed(4)}</p>
-                ) : (
-                  <input 
-                    type="number" step="0.0001"
-                    value={localSettings.dbServerHr}
-                    onChange={e => setLocalSettings({...localSettings, dbServerHr: Number(e.target.value)})}
-                    className="bg-white/5 border border-white/10 rounded px-2 py-1 text-white w-full font-mono text-sm outline-none focus:border-sky-500"
-                  />
-                )}
+          {/* Exadata Hardware Infrastructure Pricing Cards */}
+          <div className="mt-8 pt-8 border-t border-white/5 space-y-6">
+            <div className="flex items-center justify-between">
+              <div>
+                <h4 className="text-xs font-mono uppercase tracking-widest text-sky-400 font-bold">Exadata Dedicated Server Pricing (BYOL)</h4>
+                <p className="text-[11px] text-slate-400 mt-0.5">Database Server (SKU B110627) and Storage Server (SKU B110629) rates by deployment architecture</p>
               </div>
-              <div className="space-y-2">
-                <p className="text-[10px] text-slate-500 font-mono uppercase tracking-widest">Storage $/hr (Node)</p>
-                {!isEditing ? (
-                  <p className="text-xl font-bold text-white">${settings.storageServerHr.toFixed(4)}</p>
-                ) : (
-                  <input 
-                    type="number" step="0.0001"
-                    value={localSettings.storageServerHr}
-                    onChange={e => setLocalSettings({...localSettings, storageServerHr: Number(e.target.value)})}
-                    className="bg-white/5 border border-white/10 rounded px-2 py-1 text-white w-full font-mono text-sm outline-none focus:border-sky-500"
-                  />
-                )}
-              </div>
-              <div className="space-y-2">
-                <p className="text-[10px] text-slate-500 font-mono uppercase tracking-widest">Recovery $/GB</p>
-                {!isEditing ? (
-                  <p className="text-xl font-bold text-white">${settings.recoveryGbMonth.toFixed(3)}</p>
-                ) : (
-                  <input 
-                    type="number" step="0.001"
-                    value={localSettings.recoveryGbMonth}
-                    onChange={e => setLocalSettings({...localSettings, recoveryGbMonth: Number(e.target.value)})}
-                    className="bg-white/5 border border-white/10 rounded px-2 py-1 text-white w-full font-mono text-sm outline-none focus:border-sky-500"
-                  />
-                )}
+              <div className="text-[10px] font-mono text-slate-400 bg-white/5 px-3 py-1 rounded-lg border border-white/10">
+                Current Applied Model: <span className="text-sky-400 font-bold">{settings.model === 'ExaCS-Dedicated-MV' ? 'ExaCS Dedicated - MV' : settings.model.replace(/-/g, ' ')}</span>
               </div>
             </div>
-          )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {/* ExaCS Dedicated - MV Card */}
+              <div className={`p-5 rounded-2xl border transition-all ${
+                settings.model === 'ExaCS-Dedicated-MV' 
+                  ? 'bg-sky-500/10 border-sky-500/40 ring-1 ring-sky-500/30' 
+                  : 'bg-white/[0.02] border-white/10'
+              }`}>
+                <div className="flex justify-between items-start mb-4">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm text-white">ExaCS Dedicated - MV</span>
+                      {settings.model === 'ExaCS-Dedicated-MV' && (
+                        <span className="bg-sky-500/20 text-sky-400 text-[9px] font-mono font-bold px-2 py-0.5 rounded border border-sky-500/30 flex items-center gap-1">
+                          <CheckCircle2 className="w-2.5 h-2.5" /> ACTIVE
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[10px] font-mono text-slate-400 mt-0.5">Multi-VM Infrastructure (Up to 12 VM Clusters/rack)</p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4 pt-2">
+                  <div className="space-y-1">
+                    <p className="text-[10px] text-slate-400 font-mono uppercase tracking-wider">DB Server $/hr</p>
+                    {!isEditing ? (
+                      <p className="text-xl font-bold text-sky-400">${(settings.mvDbServerHr ?? CONSTANTS.MV_PRICING.DB_SERVER_HR).toFixed(4)}</p>
+                    ) : (
+                      <input 
+                        type="number" step="0.0001"
+                        value={localSettings.mvDbServerHr ?? CONSTANTS.MV_PRICING.DB_SERVER_HR}
+                        onChange={e => setLocalSettings({...localSettings, mvDbServerHr: Number(e.target.value)})}
+                        className="bg-white/5 border border-white/10 rounded px-2 py-1 text-sky-400 font-bold w-full font-mono text-sm outline-none focus:border-sky-500"
+                      />
+                    )}
+                    <p className="text-[9px] text-slate-500 font-mono">SKU B110627</p>
+                  </div>
+
+                  <div className="space-y-1">
+                    <p className="text-[10px] text-slate-400 font-mono uppercase tracking-wider">Storage $/hr</p>
+                    {!isEditing ? (
+                      <p className="text-xl font-bold text-white">${(settings.mvStorageServerHr ?? CONSTANTS.MV_PRICING.STORAGE_SERVER_HR).toFixed(4)}</p>
+                    ) : (
+                      <input 
+                        type="number" step="0.0001"
+                        value={localSettings.mvStorageServerHr ?? CONSTANTS.MV_PRICING.STORAGE_SERVER_HR}
+                        onChange={e => setLocalSettings({...localSettings, mvStorageServerHr: Number(e.target.value)})}
+                        className="bg-white/5 border border-white/10 rounded px-2 py-1 text-white font-bold w-full font-mono text-sm outline-none focus:border-sky-500"
+                      />
+                    )}
+                    <p className="text-[9px] text-slate-500 font-mono">SKU B110629</p>
+                  </div>
+                </div>
+
+                {settings.model !== 'ExaCS-Dedicated-MV' && (
+                  <button
+                    onClick={() => handleSwitchModel('ExaCS-Dedicated-MV')}
+                    className="mt-4 w-full py-1.5 text-center text-[10px] font-mono uppercase font-bold text-sky-400 bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/20 rounded-lg transition-all"
+                  >
+                    Select ExaCS Dedicated - MV
+                  </button>
+                )}
+              </div>
+
+              {/* ExaCS Dedicated (Standard) Card */}
+              <div className={`p-5 rounded-2xl border transition-all ${
+                settings.model === 'ExaCS-Dedicated' 
+                  ? 'bg-sky-500/10 border-sky-500/40 ring-1 ring-sky-500/30' 
+                  : 'bg-white/[0.02] border-white/10'
+              }`}>
+                <div className="flex justify-between items-start mb-4">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm text-white">ExaCS Dedicated</span>
+                      {settings.model === 'ExaCS-Dedicated' && (
+                        <span className="bg-sky-500/20 text-sky-400 text-[9px] font-mono font-bold px-2 py-0.5 rounded border border-sky-500/30 flex items-center gap-1">
+                          <CheckCircle2 className="w-2.5 h-2.5" /> ACTIVE
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[10px] font-mono text-slate-400 mt-0.5">Standard Infrastructure (Up to 8 VM Clusters/rack)</p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4 pt-2">
+                  <div className="space-y-1">
+                    <p className="text-[10px] text-slate-400 font-mono uppercase tracking-wider">DB Server $/hr</p>
+                    {!isEditing ? (
+                      <p className="text-xl font-bold text-white">${settings.dbServerHr.toFixed(4)}</p>
+                    ) : (
+                      <input 
+                        type="number" step="0.0001"
+                        value={localSettings.dbServerHr}
+                        onChange={e => setLocalSettings({...localSettings, dbServerHr: Number(e.target.value)})}
+                        className="bg-white/5 border border-white/10 rounded px-2 py-1 text-white font-bold w-full font-mono text-sm outline-none focus:border-sky-500"
+                      />
+                    )}
+                    <p className="text-[9px] text-slate-500 font-mono">SKU B110627</p>
+                  </div>
+
+                  <div className="space-y-1">
+                    <p className="text-[10px] text-slate-400 font-mono uppercase tracking-wider">Storage $/hr</p>
+                    {!isEditing ? (
+                      <p className="text-xl font-bold text-white">${settings.storageServerHr.toFixed(4)}</p>
+                    ) : (
+                      <input 
+                        type="number" step="0.0001"
+                        value={localSettings.storageServerHr}
+                        onChange={e => setLocalSettings({...localSettings, storageServerHr: Number(e.target.value)})}
+                        className="bg-white/5 border border-white/10 rounded px-2 py-1 text-white font-bold w-full font-mono text-sm outline-none focus:border-sky-500"
+                      />
+                    )}
+                    <p className="text-[9px] text-slate-500 font-mono">SKU B110629</p>
+                  </div>
+                </div>
+
+                {settings.model !== 'ExaCS-Dedicated' && (
+                  <button
+                    onClick={() => handleSwitchModel('ExaCS-Dedicated')}
+                    className="mt-4 w-full py-1.5 text-center text-[10px] font-mono uppercase font-bold text-slate-300 bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg transition-all"
+                  >
+                    Select ExaCS Dedicated
+                  </button>
+                )}
+              </div>
+
+              {/* Recovery Service Card */}
+              <div className="p-5 rounded-2xl border bg-white/[0.02] border-white/10 flex flex-col justify-between">
+                <div>
+                  <div className="flex justify-between items-start mb-4">
+                    <div>
+                      <span className="font-bold text-sm text-white">Autonomous Recovery</span>
+                      <p className="text-[10px] font-mono text-slate-400 mt-0.5">Backup storage (Used Storage based)</p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1 pt-2">
+                    <p className="text-[10px] text-slate-400 font-mono uppercase tracking-wider">Recovery $/GB / Month</p>
+                    {!isEditing ? (
+                      <p className="text-xl font-bold text-emerald-400">${settings.recoveryGbMonth.toFixed(3)}</p>
+                    ) : (
+                      <input 
+                        type="number" step="0.001"
+                        value={localSettings.recoveryGbMonth}
+                        onChange={e => setLocalSettings({...localSettings, recoveryGbMonth: Number(e.target.value)})}
+                        className="bg-white/5 border border-white/10 rounded px-2 py-1 text-emerald-400 font-bold w-full font-mono text-sm outline-none focus:border-sky-500"
+                      />
+                    )}
+                    <p className="text-[9px] text-slate-500 font-mono">SKU B88847</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -269,18 +437,26 @@ export function PricingView({ costs, databases, setDatabases, settings, setSetti
           </div>
           <div className="space-y-1">
             <h4 className="font-bold text-sky-400 text-sm">Deployment & Pricing Assumptions</h4>
-            <p className="text-[10px] text-slate-500 font-mono uppercase tracking-widest">Model Context: {settings.model.replace('-', ' ')}</p>
+            <p className="text-[10px] text-slate-500 font-mono uppercase tracking-widest">
+              Model Context: {settings.model === 'ExaCS-Dedicated-MV' ? 'ExaCS Dedicated - MV' : settings.model.replace(/-/g, ' ')}
+            </p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {settings.model === 'ExaCS-Dedicated' && (
+          {(settings.model === 'ExaCS-Dedicated' || settings.model === 'ExaCS-Dedicated-MV') && (
             <>
               <AssumptionCard title="License Model" description="All OCI components are priced using Bring Your Own License (BYOL) rates." />
               <AssumptionCard title="Analysis Context" description="Sizing is derived from EMCC report analysis and reflects AS-IS (unadjusted) configurations." />
               <AssumptionCard title="Data Protection" description="Backups for Primary and DR instances utilize Oracle Database Autonomous Recovery Service." />
               <AssumptionCard title="Backup Scope" description="Backup Storage is based on the Used Storage and does not include the future growth." />
               <AssumptionCard title="ECPU Rounding" description="ECPU count per database has been rounded to the nearest whole number." />
+              {settings.model === 'ExaCS-Dedicated-MV' && (
+                <AssumptionCard 
+                  title="MV Infrastructure" 
+                  description="Supports up to 12 VM Clusters per rack with Multi-VM infrastructure rates ($6.3014/hr DB Server, $5.4795/hr Storage Server)." 
+                />
+              )}
             </>
           )}
 
