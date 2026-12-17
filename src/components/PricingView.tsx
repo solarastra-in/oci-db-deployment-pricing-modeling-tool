@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Calculator, Table, Settings2, Save, Info, RefreshCw, Box, CheckCircle2, ShieldCheck, ShieldOff } from 'lucide-react';
-import { DbCost, PricingSettings, Database, InfraModel, CONSTANTS, DEFAULT_SETTINGS } from '../types';
+import { DbCost, PricingSettings, Database, InfraModel, DbServerProrationBasis, CONSTANTS, DEFAULT_SETTINGS } from '../types';
 import { isDbDrEnabled } from '../utils/calculator';
 
 interface PricingViewProps {
@@ -74,6 +74,16 @@ export function PricingView({ costs, databases, setDatabases, settings, setSetti
   };
 
   const drEnabledInView = costs.filter(c => !!c.dr).length;
+  const prorationBasis: DbServerProrationBasis = settings.dbServerProrationBasis ?? 'memory';
+  const isDedicatedModel =
+    settings.model === 'ExaCS-Dedicated' ||
+    settings.model === 'ExaCS-Dedicated-MV' ||
+    settings.model === 'Autonomous-Dedicated';
+
+  const handleProrationBasisChange = (basis: DbServerProrationBasis) => {
+    setLocalSettings(prev => ({ ...prev, dbServerProrationBasis: basis }));
+    setSettings({ ...settings, dbServerProrationBasis: basis });
+  };
 
   return (
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-500">
@@ -277,13 +287,42 @@ export function PricingView({ costs, databases, setDatabases, settings, setSetti
           
           {/* Exadata Hardware Infrastructure Pricing Cards */}
           <div className="mt-8 pt-8 border-t border-white/5 space-y-6">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h4 className="text-xs font-mono uppercase tracking-widest text-sky-400 font-bold">Exadata Dedicated Server Pricing (BYOL)</h4>
                 <p className="text-[11px] text-slate-400 mt-0.5">Database Server (SKU B110627) and Storage Server (SKU B110629) rates by deployment architecture</p>
               </div>
-              <div className="text-[10px] font-mono text-slate-400 bg-white/5 px-3 py-1 rounded-lg border border-white/10">
-                Current Applied Model: <span className="text-sky-400 font-bold">{settings.model === 'ExaCS-Dedicated-MV' ? 'ExaCS Dedicated - MV' : settings.model.replace(/-/g, ' ')}</span>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2 bg-slate-900/80 px-3 py-1.5 rounded-xl border border-white/10">
+                  <span className="text-[10px] font-mono uppercase text-slate-400 whitespace-nowrap">DB Server Proration (Primary &amp; DR):</span>
+                  <div className="flex items-center bg-white/5 rounded-lg p-0.5 gap-0.5 border border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => handleProrationBasisChange('memory')}
+                      className={`px-2.5 py-1 rounded-md text-[10px] font-mono font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                        prorationBasis === 'memory'
+                          ? 'bg-sky-500/25 text-sky-300 border border-sky-500/40'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
+                    >
+                      DB Memory (MB)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleProrationBasisChange('ecpu')}
+                      className={`px-2.5 py-1 rounded-md text-[10px] font-mono font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                        prorationBasis === 'ecpu'
+                          ? 'bg-sky-500/25 text-sky-300 border border-sky-500/40'
+                          : 'text-slate-400 hover:text-white border border-transparent'
+                      }`}
+                    >
+                      ECPU
+                    </button>
+                  </div>
+                </div>
+                <div className="text-[10px] font-mono text-slate-400 bg-white/5 px-3 py-1.5 rounded-xl border border-white/10">
+                  Current Applied Model: <span className="text-sky-400 font-bold">{settings.model === 'ExaCS-Dedicated-MV' ? 'ExaCS Dedicated - MV' : settings.model.replace(/-/g, ' ')}</span>
+                </div>
               </div>
             </div>
 
@@ -509,7 +548,7 @@ export function PricingView({ costs, databases, setDatabases, settings, setSetti
         </div>
 
         <p className="text-[10px] text-slate-500 italic mt-2 border-t border-white/5 pt-4">
-          * Monthly estimates are calculated based on 730 hours. Annual estimates reflect 8,760 hours of operation. All infrastructure costs are prorated based on resource utilization.
+          * Monthly estimates are calculated based on 730 hours. Annual estimates reflect 8,760 hours of operation. For dedicated Exadata models, per-database DB Server costs (Primary &amp; DR) are prorated by {prorationBasis === 'ecpu' ? 'ECPU share' : 'DB Memory (MB) share'} and Storage Server costs are prorated by Allocated Storage (GB) share on each hosting rack.
         </p>
       </div>
 
@@ -523,6 +562,11 @@ export function PricingView({ costs, databases, setDatabases, settings, setSetti
                 <h3 className="font-bold text-white">Database Level Breakdown</h3>
                 <p className="text-[10px] font-mono text-slate-400">
                   {drEnabledInView} of {costs.length} DBs with DR enabled • Click any database badge to toggle DR
+                  {isDedicatedModel && (
+                    <span className="text-sky-400/90">
+                      {' '}• DB Server prorated by {prorationBasis === 'ecpu' ? 'ECPU' : 'DB Memory (MB)'}
+                    </span>
+                  )}
                 </p>
               </div>
             </div>

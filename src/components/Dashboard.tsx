@@ -2,11 +2,11 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   LayoutGrid, CircleDollarSign, Database as DbIcon, HardDrive, Cpu, Box, Filter, Download, 
   Search, X, Layers as LayersIcon, Server, BarChart2, Plus, GripVertical, Trash2, Upload,
-  ChevronDown, Check, TrendingUp, ShieldCheck, ShieldOff
+  ChevronDown, Check, TrendingUp, ShieldCheck, ShieldOff, Network, Clock, ArrowRight
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { createProtectedPdf, applyPdfWatermark } from '../utils/watermark';
 import { 
   DndContext, 
   closestCenter, 
@@ -46,6 +46,13 @@ import { PricingView } from './PricingView';
 import { InfrastructureView } from './InfrastructureView';
 import { ComparisonView } from './ComparisonView';
 import { ConsumptionPlanView } from './ConsumptionPlanView';
+import { TopologyView } from './TopologyView';
+import {
+  TOPOLOGY_FAMILIES,
+  MAA_TOPOLOGIES,
+  getFamilyForInfraModel,
+  getTopologyById,
+} from '../data/maaTopologies';
 import { motion, AnimatePresence } from 'motion/react';
 
 interface DashboardProps {
@@ -59,7 +66,15 @@ interface DashboardProps {
 }
 
 export function Dashboard({ databases, setDatabases, racks, setRacks, costs, settings, setSettings }: DashboardProps) {
-  const [activeTab, setActiveTab] = useState<'grouping' | 'pricing' | 'infra' | 'comparison' | 'consumption'>('grouping');
+  const [activeTab, setActiveTab] = useState<'grouping' | 'pricing' | 'infra' | 'comparison' | 'consumption' | 'topology'>('grouping');
+  const [selectedTopologyId, setSelectedTopologyId] = useState<string>('none');
+  const selectedTopologySpec = useMemo(() => getTopologyById(selectedTopologyId), [selectedTopologyId]);
+  const activeTopologyFamilyId = useMemo(() => getFamilyForInfraModel(settings.model), [settings.model]);
+  const orderedTopologyFamilies = useMemo(() => {
+    const primary = TOPOLOGY_FAMILIES.filter((f) => f.id === activeTopologyFamilyId);
+    const others = TOPOLOGY_FAMILIES.filter((f) => f.id !== activeTopologyFamilyId);
+    return [...primary, ...others];
+  }, [activeTopologyFamilyId]);
   const [selectedCohorts, setSelectedCohorts] = useState<string[]>(['all']);
   const [isCohortDropdownOpen, setIsCohortDropdownOpen] = useState(false);
   const cohortDropdownRef = useRef<HTMLDivElement>(null);
@@ -1047,6 +1062,8 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
 
   const getAssumptions = () => {
     const list: { title: string; desc: string }[] = [];
+    const prorationBasisLabel =
+      settings.dbServerProrationBasis === 'ecpu' ? 'ECPU share' : 'DB Memory (MB) share';
     
     // Global Assumptions
     list.push({ title: 'Backup Scope', desc: 'Backup Storage is based on the Used Storage and does not include the future growth.' });
@@ -1054,16 +1071,19 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
     if (settings.model === 'ExaCS-Dedicated') {
       list.push({ title: 'License Model', desc: 'Bring Your Own License (BYOL)' });
       list.push({ title: 'Sizing', desc: 'Based on EMCC unadjusted analysis' });
+      list.push({ title: 'DB Server Proration', desc: `Per-database DB Server cost (Primary & DR) is prorated by ${prorationBasisLabel} on each hosting rack; Storage Server cost is prorated by Allocated Storage (GB).` });
       list.push({ title: 'Backups', desc: 'Backups for Primary and DR instances utilize Oracle Database Autonomous Recovery Service.' });
       list.push({ title: 'ECPU Rounding', desc: 'ECPU count per database has been rounded to the nearest whole number.' });
     } else if (settings.model === 'ExaCS-Dedicated-MV') {
       list.push({ title: 'License Model', desc: 'Bring Your Own License (BYOL)' });
       list.push({ title: 'Sizing', desc: 'Based on EMCC unadjusted analysis' });
+      list.push({ title: 'DB Server Proration', desc: `Per-database DB Server cost (Primary & DR) is prorated by ${prorationBasisLabel} on each hosting rack; Storage Server cost is prorated by Allocated Storage (GB).` });
       list.push({ title: 'Backups', desc: 'Backups for Primary and DR instances utilize Oracle Database Autonomous Recovery Service.' });
       list.push({ title: 'ECPU Rounding', desc: 'ECPU count per database has been rounded to the nearest whole number.' });
       list.push({ title: 'MV Infrastructure', desc: 'Multi-VM infrastructure supporting up to 12 VM Clusters per rack ($6.3014/hr DB Server, $5.4795/hr Storage Server).' });
     } else if (settings.model === 'Autonomous-Dedicated') {
       list.push({ title: 'License Model', desc: 'Bring Your Own License (BYOL)' });
+      list.push({ title: 'DB Server Proration', desc: `Per-database DB Server cost (Primary & DR) is prorated by ${prorationBasisLabel} on each hosting rack; Storage Server cost is prorated by Allocated Storage (GB).` });
       list.push({ title: 'ECPU Profile', desc: `Effective ECPU = ROUNDUP(MAX(2, (${settings.serverlessLowUtilPercent}% × [vCPU × 2] × ${settings.serverlessLowTimePercent}%) + (${settings.serverlessHighUtilPercent}% × [vCPU × 2] × ${settings.serverlessHighTimePercent}%)), 0). This ensures the minimum ECPU is set to 2 and everything is rounded to the nearest whole number.` });
       list.push({ title: 'DR', desc: 'Autonomous Data Guard (99.995% SLA)' });
       list.push({ title: 'Backups', desc: 'Backups for Primary and DR instances utilize Oracle Database Autonomous Recovery Service.' });
@@ -1116,9 +1136,10 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
   };
 
   const exportPDF = () => {
-    const doc = new jsPDF();
+    const doc = createProtectedPdf();
     const roundUp = (num: number) => (Math.ceil(num * 100) / 100).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 });
     const isManaged = settings.model === 'Base-DB' || settings.model === 'Autonomous-Serverless';
+    const ecpuRate = settings.model === 'Base-DB' ? settings.baseDbEcpuHr : settings.ecpuHr;
     
     if (isManaged) {
       // Base DB and Autonomous Serverless: only show the list of databases and assumptions
@@ -1129,7 +1150,7 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
 
       const dbRows = filteredCosts.map(cost => {
         const dbSource = databases.find(d => d.id === cost.dbId);
-        const ecpuPrimary = cost.primary.ecpuCostHr / settings.ecpuHr;
+        const ecpuPrimary = ecpuRate > 0 ? cost.primary.ecpuCostHr / ecpuRate : 0;
         return [
           cost.dbName,
           cost.dbCohort,
@@ -1143,6 +1164,7 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
 
       autoTable(doc, {
         startY: 34,
+        margin: { bottom: 18 },
         head: [['Database Name', 'Cohort', 'Compute', 'Memory', 'Storage', 'Monthly ($)', 'Annual ($)']],
         body: dbRows,
         theme: 'grid',
@@ -1155,12 +1177,14 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
       doc.text("Model Assumptions & Sizing", 14, nextY);
       autoTable(doc, {
         startY: nextY + 4,
+        margin: { bottom: 18 },
         head: [['Feature', 'Assumption']],
         body: getAssumptions().map(a => [a.title, a.desc]),
         theme: 'plain',
         styles: { fontSize: 8 }
       });
 
+      applyPdfWatermark(doc);
       doc.save(`Oracle_Cloud_Analysis_${settings.model}.pdf`);
       return;
     }
@@ -1175,6 +1199,7 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
     doc.text("Executive Summary of Costs", 14, 38);
     autoTable(doc, {
       startY: 42,
+      margin: { bottom: 18 },
       head: [['DB Name', 'Cohort', 'Monthly ($)', 'Annual ($)']],
       body: filteredCosts.map(c => [
         c.dbName, 
@@ -1190,6 +1215,7 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
     doc.text("Model Assumptions", 14, nextY);
     autoTable(doc, {
       startY: nextY + 5,
+      margin: { bottom: 18 },
       head: [['Feature', 'Assumption']],
       body: getAssumptions().map(a => [a.title, a.desc]),
       theme: 'plain',
@@ -1216,12 +1242,14 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
 
     autoTable(doc, {
       startY: 25,
+      margin: { bottom: 18 },
       head: [['', 'Entity', 'Spec 1', 'Spec 2']],
       body: pdfBody,
       theme: 'plain',
       styles: { fontSize: 8 }
     });
 
+    applyPdfWatermark(doc);
     doc.save(`Oracle_Cloud_Analysis_${settings.model}.pdf`);
   };
 
@@ -1256,6 +1284,40 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
               <option value="Autonomous-Dedicated">Autonomous Dedicated</option>
               <option value="Autonomous-Serverless">Autonomous Serverless</option>
               <option value="Base-DB">Base DB</option>
+            </select>
+          </div>
+
+          {/* MAA Topology Selector (Preview Only — Does Not Modify BOM) */}
+          <div className="space-y-2">
+            <label className="text-[10px] font-mono uppercase tracking-widest text-slate-500 flex items-center gap-2">
+              <Network className="w-3 h-3 text-amber-400" /> MAA Topology
+              <span className="text-[9px] text-amber-400 font-semibold normal-case tracking-normal">Coming Soon</span>
+            </label>
+            <select
+              value={selectedTopologyId}
+              onChange={(e) => setSelectedTopologyId(e.target.value)}
+              className={`bg-slate-900 border rounded-xl px-4 py-2 text-sm text-white outline-none focus:ring-1 focus:ring-amber-500 cursor-pointer w-[245px] transition-colors ${
+                selectedTopologySpec ? 'border-amber-500/50' : 'border-white/10'
+              }`}
+              title="Preview Oracle MAA topologies and architecture diagrams. Automated BOM recalculation is coming soon."
+            >
+              <option value="none">Baseline (Current BOM)</option>
+              {orderedTopologyFamilies.map((family) => {
+                const isPrimary = family.id === activeTopologyFamilyId;
+                const items = MAA_TOPOLOGIES.filter((t) => t.familyId === family.id);
+                return (
+                  <optgroup
+                    key={family.id}
+                    label={isPrimary ? `${family.label} (Active Model)` : family.label}
+                  >
+                    {items.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.shortName}
+                      </option>
+                    ))}
+                  </optgroup>
+                );
+              })}
             </select>
           </div>
 
@@ -1477,6 +1539,46 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
             </div>
           </div>
         </div>
+
+        {/* Coming Soon Notice Banner when an MAA Topology is selected on non-Topology tabs */}
+        {selectedTopologySpec && activeTab !== 'topology' && (
+          <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-5 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-amber-300">
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>Coming Soon</span>
+                <span aria-hidden="true" className="text-amber-400/50">·</span>
+                <span>MAA Topology BOM Auto-Adjustment</span>
+                <span aria-hidden="true" className="text-amber-400/50">·</span>
+                <span className="text-white font-semibold">{selectedTopologySpec.name}</span>
+              </div>
+              <p className="text-xs text-slate-200 leading-relaxed">
+                <span className="font-semibold text-white">Active BOM &amp; costs are unchanged.</span>
+                {' '}
+                MAA {selectedTopologySpec.tier} target: Local HA {selectedTopologySpec.sla.localHaRto}, Regional DR {selectedTopologySpec.sla.regionalDrRto}, RPO {selectedTopologySpec.sla.rpo}.
+                {' '}
+                {selectedTopologySpec.bomChangeSummary}
+              </p>
+            </div>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab('topology')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <span>View Details &amp; Diagrams</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedTopologyId('none')}
+                className="px-3 py-2 rounded-xl border border-white/15 bg-slate-900/70 hover:bg-slate-800 text-xs font-medium text-slate-300 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Top Level Metrics */}
@@ -1649,6 +1751,7 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
             { id: 'pricing', label: 'Cost Analysis', icon: CircleDollarSign },
             { id: 'consumption', label: 'Consumption Plan', icon: TrendingUp },
             { id: 'comparison', label: 'Comp Matrix', icon: BarChart2 },
+            { id: 'topology', label: 'MAA Topologies', icon: Network },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -1882,6 +1985,22 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
                 databases={databases}
                 racks={racks}
                 settings={settings}
+              />
+            </motion.div>
+          )}
+
+          {activeTab === 'topology' && (
+            <motion.div
+              key="topology"
+              initial={{ opacity: 0, x: 10 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -10 }}
+              transition={{ duration: 0.2 }}
+            >
+              <TopologyView
+                activeModel={settings.model}
+                selectedTopologyId={selectedTopologyId}
+                onSelectTopology={setSelectedTopologyId}
               />
             </motion.div>
           )}

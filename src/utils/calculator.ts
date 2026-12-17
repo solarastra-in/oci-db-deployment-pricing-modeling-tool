@@ -294,10 +294,33 @@ export function refreshRackStats(rack: Rack): Rack {
   };
 }
 
+function getEffectiveEcpuForProration(
+  db: Pick<Database, 'dbVcpu'>,
+  settings: PricingSettings,
+  isDr: boolean
+): number {
+  if (settings.model.startsWith('Autonomous')) {
+    const ecpuBaseline = db.dbVcpu * 2;
+    const lowUtil = settings.serverlessLowUtilPercent / 100;
+    const lowTime = settings.serverlessLowTimePercent / 100;
+    const highUtil = settings.serverlessHighUtilPercent / 100;
+    const highTime = settings.serverlessHighTimePercent / 100;
+    const weightedEcpus = (lowUtil * ecpuBaseline * lowTime) + (highUtil * ecpuBaseline * highTime);
+    return Math.ceil(Math.max(2, weightedEcpus));
+  }
+
+  const baseEcpus = Math.ceil(db.dbVcpu * 2);
+  if (isDr && settings.drEcpuPercent > 0) {
+    return baseEcpus * (settings.drEcpuPercent / 100);
+  }
+  return baseEcpus;
+}
+
 export function calculateCosts(racks: Rack[], settings: PricingSettings): DbCost[] {
   const costs: DbCost[] = [];
 
   const isMV = settings.model === 'ExaCS-Dedicated-MV';
+  const prorationBasis = settings.dbServerProrationBasis ?? 'memory';
   const dbServerHr = isMV 
     ? (settings.mvDbServerHr ?? CONSTANTS.MV_PRICING.DB_SERVER_HR) 
     : (settings.dbServerHr ?? DEFAULT_SETTINGS.dbServerHr);
@@ -307,14 +330,18 @@ export function calculateCosts(racks: Rack[], settings: PricingSettings): DbCost
 
   // Map each primary database ID to the dynamically sized DR rack hosting its standby
   const drRackByPrimaryDbId = new Map<string, Rack>();
+  const drRackTotalEcpu = new Map<string, number>();
   racks.forEach(rack => {
     if (!rack.isDr) return;
+    let rackDrEcpuSum = 0;
     rack.clusters.forEach(cluster => {
       cluster.databases.forEach(drDb => {
         const primaryId = drDb.id.endsWith('-dr') ? drDb.id.slice(0, -3) : drDb.id;
         drRackByPrimaryDbId.set(primaryId, rack);
+        rackDrEcpuSum += getEffectiveEcpuForProration(drDb, settings, true);
       });
     });
+    drRackTotalEcpu.set(rack.id, rackDrEcpuSum);
   });
 
   racks.forEach(rack => {
@@ -325,6 +352,10 @@ export function calculateCosts(racks: Rack[], settings: PricingSettings): DbCost
     const totalRackMemory = rack.actualMemoryUsageMB;
     const totalRackAllocated = rack.actualStorageUsageGB;
     const totalRackDbCount = rack.clusters.reduce((acc, c) => acc + c.databases.length, 0);
+    const totalRackEcpu = rack.clusters.reduce(
+      (acc, c) => acc + c.databases.reduce((s, d) => s + getEffectiveEcpuForProration(d, settings, false), 0),
+      0
+    );
 
     rack.clusters.forEach(cluster => {
       cluster.databases.forEach(db => {
@@ -333,6 +364,7 @@ export function calculateCosts(racks: Rack[], settings: PricingSettings): DbCost
         let ecpuCostPrimary = 0;
         const growthFactor = 1 + (settings.backupStorageGrowthPercent / 100);
         let recoveryCostMonth = db.usedStorageGB * growthFactor * settings.recoveryGbMonth;
+        const dbPrimaryEcpuWeight = getEffectiveEcpuForProration(db, settings, false);
 
         if (settings.model === 'Base-DB') {
           // ECPU count = ROUNDUP(MAX(4, vCPU*2, MemoryMB/1024/2)/4,0)*4
@@ -383,6 +415,17 @@ export function calculateCosts(racks: Rack[], settings: PricingSettings): DbCost
             baseEcpus = Math.max(2, baseEcpus);
           }
 
+          const computePrimaryDbServerCost = () => {
+            if (prorationBasis === 'ecpu') {
+              return totalRackEcpu > 0
+                ? (dbPrimaryEcpuWeight / totalRackEcpu) * totalRackDbServerHr
+                : (totalRackDbCount > 0 ? totalRackDbServerHr / totalRackDbCount : 0);
+            }
+            return totalRackMemory > 0
+              ? (db.dbMemoryMB / totalRackMemory) * totalRackDbServerHr
+              : (totalRackDbCount > 0 ? totalRackDbServerHr / totalRackDbCount : 0);
+          };
+
           if (settings.model.startsWith('Autonomous')) {
             const ecpuBaseline = db.dbVcpu * 2;
             const lowUtil = settings.serverlessLowUtilPercent / 100;
@@ -406,18 +449,14 @@ export function calculateCosts(racks: Rack[], settings: PricingSettings): DbCost
               dbServerCost = 0;
             } else {
               // Dedicated adds infra cost (same as ExaCS)
-              dbServerCost = totalRackMemory > 0
-                ? (db.dbMemoryMB / totalRackMemory) * totalRackDbServerHr
-                : (totalRackDbCount > 0 ? totalRackDbServerHr / totalRackDbCount : 0);
+              dbServerCost = computePrimaryDbServerCost();
               storageServerCost = totalRackAllocated > 0
                 ? (db.allocatedStorageGB / totalRackAllocated) * totalRackStorageServerHr
                 : (totalRackDbCount > 0 ? totalRackStorageServerHr / totalRackDbCount : 0);
             }
           } else {
             // ExaCS Dedicated / MV
-            dbServerCost = totalRackMemory > 0
-              ? (db.dbMemoryMB / totalRackMemory) * totalRackDbServerHr
-              : (totalRackDbCount > 0 ? totalRackDbServerHr / totalRackDbCount : 0);
+            dbServerCost = computePrimaryDbServerCost();
             storageServerCost = totalRackAllocated > 0
               ? (db.allocatedStorageGB / totalRackAllocated) * totalRackStorageServerHr
               : (totalRackDbCount > 0 ? totalRackStorageServerHr / totalRackDbCount : 0);
@@ -470,9 +509,17 @@ export function calculateCosts(racks: Rack[], settings: PricingSettings): DbCost
               const totalDrDbServerHr = drRack.numDbServers * dbServerHr;
               const totalDrStorageServerHr = drRack.numStorageServers * storageServerHr;
               const drRackDbCount = drRack.clusters.reduce((acc, c) => acc + c.databases.length, 0);
-              dbServerCostDR = drRack.actualMemoryUsageMB > 0
-                ? (db.dbMemoryMB / drRack.actualMemoryUsageMB) * totalDrDbServerHr
-                : (drRackDbCount > 0 ? totalDrDbServerHr / drRackDbCount : 0);
+              if (prorationBasis === 'ecpu') {
+                const totalDrEcpu = drRackTotalEcpu.get(drRack.id) || 0;
+                const dbDrEcpuWeight = getEffectiveEcpuForProration(db, settings, true);
+                dbServerCostDR = totalDrEcpu > 0
+                  ? (dbDrEcpuWeight / totalDrEcpu) * totalDrDbServerHr
+                  : (drRackDbCount > 0 ? totalDrDbServerHr / drRackDbCount : 0);
+              } else {
+                dbServerCostDR = drRack.actualMemoryUsageMB > 0
+                  ? (db.dbMemoryMB / drRack.actualMemoryUsageMB) * totalDrDbServerHr
+                  : (drRackDbCount > 0 ? totalDrDbServerHr / drRackDbCount : 0);
+              }
               storageServerCostDR = drRack.actualStorageUsageGB > 0
                 ? (db.allocatedStorageGB / drRack.actualStorageUsageGB) * totalDrStorageServerHr
                 : (drRackDbCount > 0 ? totalDrStorageServerHr / drRackDbCount : 0);

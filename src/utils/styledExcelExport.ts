@@ -10,7 +10,9 @@ import {
   renderCohortCostChart,
   renderAnnualCommitChart,
   renderMonthlyRampChart,
+  renderExcelWatermarkTile,
 } from './excelCharts';
+import { WATERMARK_TEXT, ARTIFACT_PROTECTION_SECRET } from './watermark';
 
 export interface StyledExcelExportParams {
   databases: Database[];
@@ -159,6 +161,76 @@ function styleTotalRow(ws: ExcelJS.Worksheet, rowNum: number, maxCol: number) {
   }
 }
 
+async function applySheetWatermarkAndProtection(
+  ws: ExcelJS.Worksheet,
+  maxCol: number,
+  watermarkImageId: number | null,
+  editableCellRefs: string[] = []
+) {
+  // 1. Add tiled diagonal transparent watermark image to worksheet background
+  if (watermarkImageId !== null) {
+    ws.addBackgroundImage(watermarkImageId);
+  }
+
+  // 2. Embed print / PDF export header & footer watermark on all page types
+  // Escape literal '&' as '&&' for Excel's Header/Footer code syntax
+  const safeHeaderFooterText = WATERMARK_TEXT.replace(/&/g, '&&');
+  const headerCode = `&C&K94A3B8&8${safeHeaderFooterText}`;
+  const footerCode = `&L&K64748B&8${safeHeaderFooterText}&R&K64748B&8Page &P of &N`;
+  ws.headerFooter.differentFirst = false;
+  ws.headerFooter.differentOddEven = false;
+  ws.headerFooter.oddHeader = headerCode;
+  ws.headerFooter.evenHeader = headerCode;
+  ws.headerFooter.firstHeader = headerCode;
+  ws.headerFooter.oddFooter = footerCode;
+  ws.headerFooter.evenFooter = footerCode;
+  ws.headerFooter.firstFooter = footerCode;
+
+  // 3. Add a clean locked watermark attribution footer strip at the bottom of the sheet
+  const footerRowNum = Math.max(ws.rowCount + 2, 4);
+  ws.mergeCells(footerRowNum, 1, footerRowNum, Math.max(2, maxCol));
+  const wmCell = ws.getCell(footerRowNum, 1);
+  wmCell.value = WATERMARK_TEXT;
+  wmCell.font = { name: 'Calibri', size: 8.5, italic: true, color: { argb: 'FF64748B' } };
+  wmCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.ZEBRA } };
+  wmCell.alignment = { vertical: 'middle', horizontal: 'center' };
+  wmCell.border = {
+    top: { style: 'thin', color: { argb: COLORS.BORDER } },
+    bottom: { style: 'thin', color: { argb: COLORS.BORDER } },
+  };
+  ws.getRow(footerRowNum).height = 18;
+
+  // 4. Explicitly unlock designated customer input cells (e.g. Discount %, Hours/Mo)
+  editableCellRefs.forEach((ref) => {
+    const cell = ws.getCell(ref);
+    cell.protection = { locked: false };
+  });
+
+  // 5. Lock worksheet so watermark background, headers/footers, charts, and attribution cannot be removed
+  try {
+    await ws.protect(ARTIFACT_PROTECTION_SECRET, {
+      spinCount: 1000,
+      selectLockedCells: true,
+      selectUnlockedCells: true,
+      formatCells: false,
+      formatColumns: true,
+      formatRows: true,
+      insertColumns: false,
+      insertRows: false,
+      insertHyperlinks: false,
+      deleteColumns: false,
+      deleteRows: false,
+      sort: true,
+      autoFilter: true,
+      pivotTables: false,
+      objects: false,
+      scenarios: false,
+    });
+  } catch (err) {
+    console.warn('Worksheet protection fallback triggered:', err);
+  }
+}
+
 export async function generateStyledWorkbook(params: StyledExcelExportParams): Promise<ExcelJS.Workbook> {
   const {
     databases,
@@ -173,9 +245,19 @@ export async function generateStyledWorkbook(params: StyledExcelExportParams): P
   } = params;
 
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'OCI DB Deployment Model & Pricing';
+  wb.creator = 'Neeraj Jain, Oracle';
+  wb.company = 'Oracle';
+  wb.title = WATERMARK_TEXT;
+  wb.subject = WATERMARK_TEXT;
+  wb.description = WATERMARK_TEXT;
   wb.created = new Date();
   wb.calcProperties.fullCalcOnLoad = true;
+
+  // Pre-render diagonal transparent watermark PNG tile once for all worksheets
+  const watermarkTilePng = renderExcelWatermarkTile();
+  const watermarkImageId = watermarkTilePng
+    ? wb.addImage({ base64: watermarkTilePng, extension: 'png' })
+    : null;
 
   const isDedicated =
     settings.model === 'ExaCS-Dedicated' ||
@@ -1304,6 +1386,29 @@ export async function generateStyledWorkbook(params: StyledExcelExportParams): P
   });
 
   assumpWs.columns = [{ width: 32 }, { width: 96 }];
+
+  // Ensure the Executive Summary watermark footer sits cleanly below the embedded charts
+  if (cohortChartPng || annualChartPng) {
+    execWs.getRow(chartAnchorRow + 15).height = 10;
+  }
+
+  // Apply non-removable watermark + worksheet protection across all worksheets
+  const sheetProtectionPlan: { ws: ExcelJS.Worksheet; maxCol: number; editable: string[] }[] = [
+    { ws: execWs, maxCol: 10, editable: [] },
+    { ws: bomWs, maxCol: 14, editable: ['C2', 'G2'] },
+    { ws: consWs, maxCol: Math.max(maxConsCol, appColsCount, monthColsCount), editable: ['C7'] },
+    { ws: costWs, maxCol: costHeaders.length, editable: [] },
+    { ws: assumpWs, maxCol: 2, editable: [] },
+  ];
+
+  const infraSheet = wb.getWorksheet('Infrastructure Details');
+  if (infraSheet) {
+    sheetProtectionPlan.push({ ws: infraSheet, maxCol: 7, editable: [] });
+  }
+
+  for (const item of sheetProtectionPlan) {
+    await applySheetWatermarkAndProtection(item.ws, item.maxCol, watermarkImageId, item.editable);
+  }
 
   return wb;
 }

@@ -1,4 +1,56 @@
 import { ConsumptionPlanConfig, ConsumptionScheduleResult } from './consumptionEngine';
+import { WATERMARK_TEXT, WATERMARK_LINE_1, WATERMARK_LINE_2 } from './watermark';
+
+function drawChartWatermark(ctx: CanvasRenderingContext2D, width: number, height: number) {
+  // Subtle diagonal watermark across chart canvas
+  ctx.save();
+  ctx.translate(width / 2, height / 2 + 12);
+  ctx.rotate((-24 * Math.PI) / 180);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.065)';
+  ctx.font = 'bold 16px Inter, Segoe UI, Arial, sans-serif';
+  ctx.fillText(WATERMARK_LINE_1, 0, -9);
+  ctx.font = '600 12px Inter, Segoe UI, Arial, sans-serif';
+  ctx.fillText(WATERMARK_LINE_2, 0, 11);
+  ctx.restore();
+
+  // Crisp bottom-right attribution strip baked into the PNG
+  ctx.save();
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = 'italic 8.5px Inter, Segoe UI, Arial, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(WATERMARK_TEXT, width - 12, height - 7);
+  ctx.restore();
+}
+
+/**
+ * Generates a transparent high-DPI diagonal watermark tile PNG suitable for
+ * Excel worksheet backgrounds (ws.addBackgroundImage).
+ */
+export function renderExcelWatermarkTile(): string | null {
+  const width = 760;
+  const height = 380;
+  const setup = createHiDpiCanvas(width, height);
+  if (!setup) return null;
+  const { canvas, ctx } = setup;
+
+  ctx.clearRect(0, 0, width, height);
+  ctx.save();
+  ctx.translate(width / 2, height / 2);
+  ctx.rotate((-24 * Math.PI) / 180);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.09)';
+  ctx.font = 'bold 20px Inter, Segoe UI, Arial, sans-serif';
+  ctx.fillText(WATERMARK_LINE_1, 0, -13);
+  ctx.font = '600 15px Inter, Segoe UI, Arial, sans-serif';
+  ctx.fillText(WATERMARK_LINE_2, 0, 14);
+  ctx.restore();
+
+  return canvas.toDataURL('image/png');
+}
 
 function createHiDpiCanvas(width: number, height: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
   if (typeof document === 'undefined') return null;
@@ -117,6 +169,7 @@ export function renderCohortCostChart(
     ctx.fillText(`$${Math.round(item.monthlyCost).toLocaleString()}`, padLeft + w + 8, y + barH / 2 + 4);
   });
 
+  drawChartWatermark(ctx, width, height);
   return canvas.toDataURL('image/png');
 }
 
@@ -263,6 +316,7 @@ export function renderAnnualCommitChart(
     ctx.fillText(`${Math.round(yr.pctOfSteadyState)}% run-rate`, cx, padTop + plotH + 30);
   });
 
+  drawChartWatermark(ctx, width, height);
   return canvas.toDataURL('image/png');
 }
 
@@ -394,5 +448,6 @@ export function renderMonthlyRampChart(
   });
   ctx.stroke();
 
+  drawChartWatermark(ctx, width, height);
   return canvas.toDataURL('image/png');
 }

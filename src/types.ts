@@ -37,6 +37,7 @@ export interface Rack {
 }
 
 export type InfraModel = 'ExaCS-Dedicated' | 'ExaCS-Dedicated-MV' | 'Autonomous-Dedicated' | 'Autonomous-Serverless' | 'Base-DB';
+export type DbServerProrationBasis = 'memory' | 'ecpu';
 
 export interface DbCost {
   dbId: string;
@@ -70,6 +71,7 @@ export interface PricingSettings {
   ecpuHr: number;
   recoveryGbMonth: number;
   drEcpuPercent: number;
+  dbServerProrationBasis: DbServerProrationBasis;
   // SKU specific rates (Autonomous)
   dbStorageTpGbMonth: number; // SKU-B95706
   dbStorageGbMonth: number;   // SKU-B9554
@@ -92,6 +94,7 @@ export const DEFAULT_SETTINGS: PricingSettings = {
   ecpuHr: 0.0807,
   recoveryGbMonth: 0.04,
   drEcpuPercent: 20,
+  dbServerProrationBasis: 'memory',
   dbStorageTpGbMonth: 0.1156,
   dbStorageGbMonth: 0.0244,
   serverlessHighUtilPercent: 66,
