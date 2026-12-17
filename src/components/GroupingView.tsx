@@ -1,12 +1,13 @@
 import { Rack, VMCluster, Database, InfraModel } from '../types';
 import { 
-  Server, Database as DbIcon, HardDrive, Cpu, Layers, Info, 
-  ChevronDown, ChevronUp, Plus, GripVertical, MoveHorizontal 
+  Server, Database as DbIcon, HardDrive, Layers, Info, 
+  ChevronDown, ChevronUp, Plus, GripVertical, ShieldCheck, ShieldOff
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useDraggable, useDroppable } from '@dnd-kit/core';
 import { CSS } from '@dnd-kit/utilities';
+import { isDbDrEnabled } from '../utils/calculator';
 
 interface GroupingViewProps {
   racks: Rack[];
@@ -19,12 +20,14 @@ interface GroupingViewProps {
   selectedIds?: Set<string>;
   toggleSelection?: (id: string) => void;
   model?: InfraModel;
+  onToggleDbDr?: (dbId: string) => void;
 }
 
 interface DraggableClusterProps {
   key?: string | number;
   cluster: VMCluster;
   rackId: string;
+  isDrRack?: boolean;
   addDbToCluster: (rackId: string, clusterName: string, dbId: string) => void;
   allDatabases: Database[];
   isSelectionMode?: boolean;
@@ -32,9 +35,10 @@ interface DraggableClusterProps {
   toggleSelection?: (id: string) => void;
   selectedIds?: Set<string>;
   model?: InfraModel;
+  onToggleDbDr?: (dbId: string) => void;
 }
 
-function DraggableCluster({ cluster, rackId, addDbToCluster, allDatabases, isSelectionMode, isSelected, toggleSelection, selectedIds, model }: DraggableClusterProps) {
+function DraggableCluster({ cluster, rackId, isDrRack, addDbToCluster, allDatabases, isSelectionMode, isSelected, toggleSelection, selectedIds, model, onToggleDbDr }: DraggableClusterProps) {
   const [dbSearch, setDbSearch] = useState('');
   const [showDbList, setShowDbList] = useState(false);
 
@@ -170,17 +174,19 @@ function DraggableCluster({ cluster, rackId, addDbToCluster, allDatabases, isSel
         </AnimatePresence>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 max-h-[120px] overflow-y-auto pr-2 custom-scrollbar">
+      <div className="grid grid-cols-2 gap-2 max-h-[140px] overflow-y-auto pr-2 custom-scrollbar">
         {cluster.databases.map((db) => (
           <DraggableDatabase 
             key={db.id} 
             db={db} 
             clusterName={cluster.name} 
             rackId={rackId} 
+            isDrRack={isDrRack}
             isSelectionMode={isSelectionMode}
             isSelected={selectedIds?.has(db.id)}
             toggleSelection={toggleSelection}
             model={model}
+            onToggleDbDr={onToggleDbDr}
           />
         ))}
         {cluster.databases.length === 0 && (
@@ -198,13 +204,15 @@ interface DraggableDatabaseProps {
   db: Database;
   clusterName: string;
   rackId: string;
+  isDrRack?: boolean;
   isSelectionMode?: boolean;
   isSelected?: boolean;
   toggleSelection?: (id: string) => void;
   model?: InfraModel;
+  onToggleDbDr?: (dbId: string) => void;
 }
 
-function DraggableDatabase({ db, clusterName, rackId, isSelectionMode, isSelected, toggleSelection, model }: DraggableDatabaseProps) {
+function DraggableDatabase({ db, clusterName, rackId, isDrRack, isSelectionMode, isSelected, toggleSelection, model, onToggleDbDr }: DraggableDatabaseProps) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: `db-${db.id}`,
     data: {
@@ -221,11 +229,13 @@ function DraggableDatabase({ db, clusterName, rackId, isSelectionMode, isSelecte
     zIndex: isDragging ? 100 : 1,
   };
 
+  const hasDr = isDbDrEnabled(db);
+
   return (
     <div 
       ref={setNodeRef}
       style={style}
-      className={`flex justify-between items-center bg-white/[0.02] p-2 rounded-lg border transition-colors group/db ${isSelected ? 'border-sky-500/50 bg-sky-500/5' : 'border-white/5 hover:border-white/10'}`}
+      className={`flex justify-between items-center gap-1.5 bg-white/[0.02] p-2 rounded-lg border transition-colors group/db ${isSelected ? 'border-sky-500/50 bg-sky-500/5' : 'border-white/5 hover:border-white/10'}`}
     >
       <div className="flex items-center gap-2 overflow-hidden">
         {isSelectionMode && toggleSelection ? (
@@ -244,6 +254,24 @@ function DraggableDatabase({ db, clusterName, rackId, isSelectionMode, isSelecte
         <span className="text-[10px] font-medium text-slate-300 truncate">{db.dbName}</span>
       </div>
       <div className="flex items-center gap-1.5 flex-shrink-0">
+        {!isDrRack && onToggleDbDr && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleDbDr(db.id);
+            }}
+            title={hasDr ? 'DR enabled — click to disable DR for this database' : 'No DR — click to enable DR for this database'}
+            className={`text-[8px] font-mono font-semibold px-1.5 py-0.5 rounded border transition-all inline-flex items-center gap-0.5 cursor-pointer ${
+              hasDr
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/25'
+                : 'bg-white/[0.03] text-slate-500 border-white/10 hover:text-emerald-300 hover:border-emerald-500/30'
+            }`}
+          >
+            {hasDr ? <ShieldCheck className="w-2.5 h-2.5" /> : <ShieldOff className="w-2.5 h-2.5" />}
+            {hasDr ? 'DR' : 'No DR'}
+          </button>
+        )}
         {model === 'Base-DB' && (
           <span className="text-[7px] text-sky-500/50 italic whitespace-nowrap">
             {db.dbVcpu * 2} E
@@ -268,9 +296,10 @@ interface RackContainerProps {
   toggleSelection?: (id: string) => void;
   selectedIds?: Set<string>;
   model?: InfraModel;
+  onToggleDbDr?: (dbId: string) => void;
 }
 
-function RackContainer({ rack, isExpanded, toggleRack, addCluster, addDbToCluster, allDatabases, isSelectionMode, isSelected, toggleSelection, selectedIds, model }: RackContainerProps) {
+function RackContainer({ rack, isExpanded, toggleRack, addCluster, addDbToCluster, allDatabases, isSelectionMode, isSelected, toggleSelection, selectedIds, model, onToggleDbDr }: RackContainerProps) {
   const { isOver, setNodeRef } = useDroppable({
     id: rack.id,
     data: {
@@ -430,6 +459,7 @@ function RackContainer({ rack, isExpanded, toggleRack, addCluster, addDbToCluste
                     key={`${rack.id}-${cluster.name}-${cIdx}`} 
                     cluster={cluster} 
                     rackId={rack.id} 
+                    isDrRack={!!rack.isDr}
                     addDbToCluster={addDbToCluster}
                     allDatabases={allDatabases}
                     isSelectionMode={isSelectionMode}
@@ -437,6 +467,7 @@ function RackContainer({ rack, isExpanded, toggleRack, addCluster, addDbToCluste
                     toggleSelection={toggleSelection}
                     selectedIds={selectedIds}
                     model={model}
+                    onToggleDbDr={onToggleDbDr}
                   />
                 ))}
                 {rack.clusters.length === 0 && (
@@ -463,7 +494,8 @@ export function GroupingView({
   isSelectionMode,
   selectedIds,
   toggleSelection,
-  model
+  model,
+  onToggleDbDr
 }: GroupingViewProps) {
   const [expandedRacks, setExpandedRacks] = useState<Record<string, boolean>>({});
 
@@ -489,28 +521,41 @@ export function GroupingView({
           <div className="flex items-center gap-3">
             <Info className="w-4 h-4 text-sky-400" />
             <p className="text-xs text-sky-200 font-medium">
-              Direct Database Inventory view for managed infrastructure models.
+              Direct Database Inventory view for managed infrastructure models. Toggle DR per database below.
             </p>
           </div>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-          {allDbs.map(db => (
+          {allDbs.map(db => {
+            const hasDr = isDbDrEnabled(db);
+            return (
             <div key={db.id} className="glass p-5 rounded-2xl border border-white/10 flex flex-col gap-3">
-              <div className="flex justify-between items-center">
-                <div className="flex items-center gap-2">
-                  <DbIcon className="w-4 h-4 text-sky-500" />
-                  <span className="font-bold text-white tracking-wide">{db.dbName}</span>
+              <div className="flex justify-between items-start gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <DbIcon className="w-4 h-4 text-sky-500 flex-shrink-0" />
+                  <span className="font-bold text-white tracking-wide truncate">{db.dbName}</span>
                 </div>
-                {model === 'Base-DB' && (
-                  <div className="flex flex-col items-end">
+                <div className="flex items-center gap-1.5 flex-shrink-0">
+                  {onToggleDbDr && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleDbDr(db.id)}
+                      className={`text-[9px] font-mono font-semibold px-2 py-0.5 rounded border transition-all inline-flex items-center gap-1 cursor-pointer ${
+                        hasDr
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/25'
+                          : 'bg-white/[0.03] text-slate-400 border-white/10 hover:text-emerald-300 hover:border-emerald-500/30'
+                      }`}
+                    >
+                      {hasDr ? <ShieldCheck className="w-2.5 h-2.5" /> : <ShieldOff className="w-2.5 h-2.5" />}
+                      {hasDr ? 'DR' : 'No DR'}
+                    </button>
+                  )}
+                  {model === 'Base-DB' && (
                     <span className="text-[10px] bg-sky-500/10 text-sky-400 px-2 py-0.5 rounded font-mono">
                       {Math.ceil(Math.max(4, db.dbVcpu * 2, db.dbMemoryMB / 1024 / 2) / 4) * 4} ECPU
                     </span>
-                    <span className="text-[7px] text-slate-500 font-mono mt-0.5">
-                      Curr: {db.dbVcpu * 2}
-                    </span>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
               <div className="flex flex-wrap gap-x-4 gap-y-2 mt-2">
                 <div className="flex flex-col">
@@ -546,7 +591,8 @@ export function GroupingView({
                 </div>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     );
@@ -586,6 +632,7 @@ export function GroupingView({
             toggleSelection={toggleSelection}
             selectedIds={selectedIds}
             model={model}
+            onToggleDbDr={onToggleDbDr}
           />
         ))}
       </div>

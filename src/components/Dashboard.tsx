@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   LayoutGrid, CircleDollarSign, Database as DbIcon, HardDrive, Cpu, Box, Filter, Download, 
   Search, X, Layers as LayersIcon, Server, BarChart2, Plus, GripVertical, Trash2, Upload,
-  ChevronDown, Check
+  ChevronDown, Check, TrendingUp, ShieldCheck, ShieldOff
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
@@ -26,11 +26,26 @@ import {
   horizontalListSortingStrategy
 } from '@dnd-kit/sortable';
 import { Database, Rack, DbCost, PricingSettings, InfraModel, VMCluster, CONSTANTS, DEFAULT_SETTINGS } from '../types';
-import { refreshClusterStats, refreshRackStats, groupIntoRacks } from '../utils/calculator';
+import {
+  refreshClusterStats,
+  refreshRackStats,
+  groupIntoRacks,
+  syncRacksWithDatabaseDr,
+  isDbDrEnabled,
+  isNonProdCohort as checkNonProdCohort,
+} from '../utils/calculator';
+import { downloadStyledExcel } from '../utils/styledExcelExport';
+import {
+  ConsumptionPlanConfig,
+  createDefaultConsumptionPlan,
+  syncPlanWithInventory,
+  calculateConsumptionSchedule,
+} from '../utils/consumptionEngine';
 import { GroupingView } from './GroupingView';
 import { PricingView } from './PricingView';
 import { InfrastructureView } from './InfrastructureView';
 import { ComparisonView } from './ComparisonView';
+import { ConsumptionPlanView } from './ConsumptionPlanView';
 import { motion, AnimatePresence } from 'motion/react';
 
 interface DashboardProps {
@@ -44,7 +59,7 @@ interface DashboardProps {
 }
 
 export function Dashboard({ databases, setDatabases, racks, setRacks, costs, settings, setSettings }: DashboardProps) {
-  const [activeTab, setActiveTab] = useState<'grouping' | 'pricing' | 'infra' | 'comparison'>('grouping');
+  const [activeTab, setActiveTab] = useState<'grouping' | 'pricing' | 'infra' | 'comparison' | 'consumption'>('grouping');
   const [selectedCohorts, setSelectedCohorts] = useState<string[]>(['all']);
   const [isCohortDropdownOpen, setIsCohortDropdownOpen] = useState(false);
   const cohortDropdownRef = useRef<HTMLDivElement>(null);
@@ -52,6 +67,15 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
   const [selectedDbs, setSelectedDbs] = useState<string[]>([]);
   const [showSearchDropdown, setShowSearchDropdown] = useState(false);
   const [isAllExpanded, setIsAllExpanded] = useState(true);
+  const [consumptionPlan, setConsumptionPlan] = useState<ConsumptionPlanConfig>(() =>
+    createDefaultConsumptionPlan(databases, costs || [], ['all'])
+  );
+
+  useEffect(() => {
+    if (databases.length > 0 && costs && costs.length > 0 && Object.keys(consumptionPlan.assignments).length === 0) {
+      setConsumptionPlan(createDefaultConsumptionPlan(databases, costs, ['all']));
+    }
+  }, [databases, costs]);
 
   // Close cohort dropdown on outside click
   useEffect(() => {
@@ -407,13 +431,19 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
       mvStorageServerHr: settings.mvStorageServerHr ?? CONSTANTS.MV_PRICING.STORAGE_SERVER_HR
     });
 
-    // If workingRacks has not been manually customized, re-pack with the new model cluster limit
+    // Re-pack or synchronize DR racks with the newly selected deployment model
     const isUnmodified = JSON.stringify(workingRacks) === JSON.stringify(committedRacks);
     if (isUnmodified && databases && databases.length > 0 && (newModel === 'ExaCS-Dedicated-MV' || settings.model === 'ExaCS-Dedicated-MV')) {
       const repacked = groupIntoRacks(databases, newModel);
       setWorkingRacks(repacked);
       setCommittedRacks(repacked);
       setRacks(repacked);
+    } else if (databases && databases.length > 0) {
+      const syncedWorking = syncRacksWithDatabaseDr(workingRacks, databases, newModel);
+      const syncedCommitted = syncRacksWithDatabaseDr(committedRacks, databases, newModel);
+      setWorkingRacks(syncedWorking);
+      setCommittedRacks(syncedCommitted);
+      setRacks(syncedCommitted);
     }
   };
 
@@ -423,6 +453,66 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
     setWorkingRacks(repacked);
     setCommittedRacks(repacked);
     setRacks(repacked);
+  };
+
+  const drSummary = useMemo(() => {
+    const totalDbCount = databases.length;
+    const drEnabledCount = databases.filter(db => isDbDrEnabled(db)).length;
+    const allProdHaveDr = databases.every(db => {
+      const defaultProdDr = !checkNonProdCohort(db.cohort) && db.cohort.toLowerCase().includes('prod');
+      return isDbDrEnabled(db) === defaultProdDr;
+    });
+
+    let mode: 'all' | 'prod' | 'none' | 'custom' = 'custom';
+    if (totalDbCount > 0 && drEnabledCount === 0) {
+      mode = 'none';
+    } else if (totalDbCount > 0 && drEnabledCount === totalDbCount) {
+      mode = 'all';
+    } else if (totalDbCount > 0 && allProdHaveDr) {
+      mode = 'prod';
+    }
+
+    return { totalDbCount, drEnabledCount, mode };
+  }, [databases]);
+
+  const handleSetGlobalDr = (mode: 'all' | 'prod' | 'none') => {
+    const nextDbs = databases.map(db => ({
+      ...db,
+      hasDr:
+        mode === 'all'
+          ? true
+          : mode === 'none'
+            ? false
+            : !checkNonProdCohort(db.cohort) && db.cohort.toLowerCase().includes('prod'),
+    }));
+    setDatabases(nextDbs);
+    const nextWorking = syncRacksWithDatabaseDr(workingRacks, nextDbs, settings.model);
+    const nextCommitted = syncRacksWithDatabaseDr(committedRacks, nextDbs, settings.model);
+    setWorkingRacks(nextWorking);
+    setCommittedRacks(nextCommitted);
+    setRacks(nextCommitted);
+
+    const anyDrEnabled = nextDbs.some(db => isDbDrEnabled(db));
+    if (!anyDrEnabled && selectedCohorts.length === 1 && selectedCohorts[0] === 'DR') {
+      setSelectedCohorts(['all']);
+    }
+  };
+
+  const handleToggleDbDr = (dbId: string) => {
+    const nextDbs = databases.map(db =>
+      db.id === dbId ? { ...db, hasDr: !isDbDrEnabled(db) } : db
+    );
+    setDatabases(nextDbs);
+    const nextWorking = syncRacksWithDatabaseDr(workingRacks, nextDbs, settings.model);
+    const nextCommitted = syncRacksWithDatabaseDr(committedRacks, nextDbs, settings.model);
+    setWorkingRacks(nextWorking);
+    setCommittedRacks(nextCommitted);
+    setRacks(nextCommitted);
+
+    const anyDrEnabled = nextDbs.some(db => isDbDrEnabled(db));
+    if (!anyDrEnabled && selectedCohorts.length === 1 && selectedCohorts[0] === 'DR') {
+      setSelectedCohorts(['all']);
+    }
   };
 
   const triggerSaveSummary = () => {
@@ -518,7 +608,8 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
   };
 
   const confirmSave = () => {
-    const finalRacks = workingRacks
+    const cleanedPrimaryRacks = workingRacks
+      .filter(r => !r.isDr)
       .map(r => ({
         ...r,
         clusters: r.clusters
@@ -527,6 +618,8 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
       }))
       .filter(r => r.clusters.length > 0)
       .map(r => refreshRackStats(r));
+
+    const finalRacks = syncRacksWithDatabaseDr(cleanedPrimaryRacks, databases, settings.model);
 
     setRacks(finalRacks);
     setCommittedRacks(finalRacks);
@@ -991,135 +1084,35 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
     return list;
   };
 
-  const exportExcel = () => {
-    const wb = XLSX.utils.book_new();
-    const isManaged = settings.model === 'Base-DB' || settings.model === 'Autonomous-Serverless';
-    const roundUp = (num: number) => Math.ceil(num * 100) / 100;
+  const syncedConsumptionPlan = useMemo(
+    () => syncPlanWithInventory(consumptionPlan, databases, filteredCosts, selectedCohorts),
+    [consumptionPlan, databases, filteredCosts, selectedCohorts]
+  );
 
-    if (isManaged) {
-      // Base DB and Autonomous Serverless: Only show the list of databases
-      const dbData = filteredCosts.map(cost => {
-        const dbSource = databases.find(d => d.id === cost.dbId);
-        const ecpuPrimary = cost.primary.ecpuCostHr / settings.ecpuHr;
+  const consumptionSchedule = useMemo(
+    () =>
+      calculateConsumptionSchedule(
+        syncedConsumptionPlan,
+        databases,
+        filteredCosts,
+        selectedCohorts,
+        settings
+      ),
+    [syncedConsumptionPlan, databases, filteredCosts, selectedCohorts, settings]
+  );
 
-        return {
-          'Database Name': cost.dbName,
-          'Cohort': cost.dbCohort,
-          'Infra Model': cost.model,
-          'vCPU': dbSource?.dbVcpu || 0,
-          'Effective ECPU': roundUp(ecpuPrimary),
-          'Memory (MB)': dbSource?.dbMemoryMB || 0,
-          'Allocated Storage (GB)': dbSource?.allocatedStorageGB || 0,
-          'Used Storage (GB)': dbSource?.usedStorageGB || 0,
-          'Monthly Cost ($)': roundUp(cost.totalHr * 730),
-          'Annual Cost ($)': roundUp(cost.totalHr * 730 * 12)
-        };
-      });
-
-      const ws = XLSX.utils.json_to_sheet(dbData);
-      const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
-      for (let R = range.s.r + 1; R <= range.e.r; ++R) {
-        [8, 9].forEach(C => {
-          const cell = ws[XLSX.utils.encode_cell({ c: C, r: R })];
-          if (cell && cell.t === 'n') cell.z = "$#,##0.00";
-        });
-      }
-
-      // Append Assumptions at bottom
-      const lastRow = range.e.r;
-      const assumptionsAOA = [
-        [],
-        ["ASSUMPTIONS & PRICING LOGIC"],
-        ...getAssumptions().map(a => [a.title, a.desc])
-      ];
-      XLSX.utils.sheet_add_aoa(ws, assumptionsAOA, { origin: { r: lastRow + 2, c: 0 } });
-      XLSX.utils.book_append_sheet(wb, ws, "Database Inventory");
-
-      const assumptionData = getAssumptions().map(a => ({ Feature: a.title, Assumption: a.desc }));
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(assumptionData), "Assumptions");
-
-      XLSX.writeFile(wb, `Oracle_Cloud_Analysis_${settings.model}.xlsx`);
-      return;
-    }
-
-    // Dedicated Models (ExaCS-Dedicated, ExaCS-Dedicated-MV, Autonomous-Dedicated)
-    // Sheet 1: Cost Analysis
-    const costData = filteredCosts.map(cost => {
-      const dbSource = databases.find(d => d.id === cost.dbId);
-      const ecpuPrimary = cost.primary.ecpuCostHr / settings.ecpuHr;
-      const ecpuDR = cost.dr ? (cost.dr.ecpuCostHr / settings.ecpuHr) : 0;
-
-      return {
-        'DB Name': cost.dbName,
-        'Cohort': cost.dbCohort,
-        'Infra Model': cost.model,
-        'Primary vCPU': dbSource?.dbVcpu || 0,
-        'Primary ECPU (Scaled)': roundUp(ecpuPrimary),
-        'Primary Total $/Hr': roundUp(cost.primary.totalHr),
-        'Primary Monthly $': roundUp(cost.primary.totalHr * 730),
-        'DR Status': cost.dr ? 'PROTECTED' : 'N/A',
-        'DR ECPU': roundUp(ecpuDR),
-        'DR Monthly $': cost.dr ? roundUp(cost.dr.totalHr * 730) : 0,
-        'Total Annual Estimate $': roundUp(cost.totalHr * 730 * 12)
-      };
+  const exportExcel = async () => {
+    await downloadStyledExcel({
+      databases,
+      filteredCosts,
+      filteredRacks,
+      selectedCohorts,
+      settings,
+      assumptions: getAssumptions(),
+      plan: syncedConsumptionPlan,
+      schedule: consumptionSchedule,
+      cohortBreakdown: stats.cohortBreakdown,
     });
-
-    const ws = XLSX.utils.json_to_sheet(costData);
-
-    // Format currency columns and ensure numeric type
-    const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
-    for (let R = range.s.r + 1; R <= range.e.r; ++R) {
-      [5, 6, 9, 10].forEach(C => {
-        const cell = ws[XLSX.utils.encode_cell({ c: C, r: R })];
-        if (cell && cell.t === 'n') {
-          cell.z = "$#,##0.00";
-        }
-      });
-    }
-
-    // Append Assumptions at the bottom
-    const lastRow = range.e.r;
-    const assumptionsAOA = [
-      [],
-      ["ASSUMPTIONS & PRICING LOGIC"],
-      ...getAssumptions().map(a => [a.title, a.desc])
-    ];
-    XLSX.utils.sheet_add_aoa(ws, assumptionsAOA, { origin: { r: lastRow + 2, c: 0 } });
-
-    XLSX.utils.book_append_sheet(wb, ws, "Cost Analysis");
-
-    // Sheet 2: Assumptions
-    const assumptionData = getAssumptions().map(a => ({ Feature: a.title, Assumption: a.desc }));
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(assumptionData), "Assumptions Detailed");
-
-    // Sheet 3: Infrastructure Details
-    const infraDetails: any[] = [];
-    filteredRacks.forEach(rack => {
-      infraDetails.push({ 
-        Type: 'RACK', 
-        ID: rack.id, 
-        Cohort: rack.isDr ? 'DR' : rack.cohort, 
-        Nodes: rack.numDbServers, 
-        Cells: rack.numStorageServers,
-        Role: rack.isDr ? 'DR Standby Infrastructure' : 'Primary Infrastructure'
-      });
-      rack.clusters.forEach(cluster => {
-        infraDetails.push({ Type: '  CLUSTER', ID: cluster.name, Memory: `${(cluster.totalMemoryMB/1024).toFixed(1)} GB`, Storage: `${cluster.totalAllocatedGB} GB` });
-        cluster.databases.forEach(db => {
-          infraDetails.push({ 
-            Type: '    DATABASE', 
-            ID: db.dbName, 
-            vCPU: db.dbVcpu, 
-            Memory: `${db.dbMemoryMB} MB`, 
-            Storage: `${db.allocatedStorageGB} GB`,
-            Role: rack.isDr ? 'DR Standby Database' : 'Primary Database'
-          });
-        });
-      });
-    });
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(infraDetails), "Infrastructure Details");
-
-    XLSX.writeFile(wb, `Oracle_Cloud_Analysis_${settings.model}.xlsx`);
   };
 
   const exportPDF = () => {
@@ -1356,7 +1349,60 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
             )}
           </div>
 
-          <div className="space-y-2 flex-1 min-w-[300px] relative">
+          {/* Global DR Requirement Toggle */}
+          <div className="space-y-2">
+            <label className="text-[10px] font-mono uppercase tracking-widest text-slate-500 flex items-center gap-2">
+              {drSummary.drEnabledCount > 0 ? (
+                <ShieldCheck className="w-3 h-3 text-emerald-400" />
+              ) : (
+                <ShieldOff className="w-3 h-3 text-slate-500" />
+              )}
+              DR Scope ({drSummary.drEnabledCount}/{drSummary.totalDbCount})
+              {drSummary.mode === 'custom' && (
+                <span className="text-[9px] text-amber-400 font-semibold normal-case tracking-normal">Custom</span>
+              )}
+            </label>
+            <div
+              className="flex items-center bg-slate-900 border border-white/10 rounded-xl p-1 gap-1 h-[38px]"
+              title="Set DR globally for all databases, then fine-tune individual databases in Logical View or Cost Analysis"
+            >
+              <button
+                type="button"
+                onClick={() => handleSetGlobalDr('all')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                  drSummary.mode === 'all'
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                    : 'text-slate-400 hover:text-white hover:bg-white/5 border border-transparent'
+                }`}
+              >
+                All DR
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSetGlobalDr('prod')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                  drSummary.mode === 'prod'
+                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                    : 'text-slate-400 hover:text-white hover:bg-white/5 border border-transparent'
+                }`}
+              >
+                Prod Only
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSetGlobalDr('none')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                  drSummary.mode === 'none'
+                    ? 'bg-slate-700/80 text-white border border-slate-500/50'
+                    : 'text-slate-400 hover:text-white hover:bg-white/5 border border-transparent'
+                }`}
+              >
+                No DR
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2 flex-1 min-w-[260px] relative">
             <label className="text-[10px] font-mono uppercase tracking-widest text-slate-500 flex items-center gap-2">
               <Search className="w-3 h-3" /> Filter by Database or VM Cluster
             </label>
@@ -1565,7 +1611,7 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
                    <td className="px-6 py-3 text-right">
                       <div className="flex flex-col">
                         <span className="text-sky-400 font-bold font-mono">{cData.ecpu.toFixed(1)}</span>
-                        <span className="text-[9px] text-slate-500 font-mono">(${(cData.ecpu * settings.ecpuHr * 730).toLocaleString(undefined, { maximumFractionDigits: 0 })}/mo)</span>
+                        <span className="text-[9px] text-slate-500 font-mono">(${(cData.ecpu * (settings.model === 'Base-DB' ? settings.baseDbEcpuHr : settings.ecpuHr) * 730).toLocaleString(undefined, { maximumFractionDigits: 0 })}/mo)</span>
                       </div>
                    </td>
                    <td className="px-6 py-3 text-right">
@@ -1601,6 +1647,7 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
             { id: 'grouping', label: 'Logical View', icon: LayoutGrid },
             { id: 'infra', label: 'Infrastructure View', icon: Server },
             { id: 'pricing', label: 'Cost Analysis', icon: CircleDollarSign },
+            { id: 'consumption', label: 'Consumption Plan', icon: TrendingUp },
             { id: 'comparison', label: 'Comp Matrix', icon: BarChart2 },
           ].map((tab) => (
             <button
@@ -1702,6 +1749,7 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
                    selectedIds={selectedEntityIds}
                    toggleSelection={toggleEntitySelection}
                    model={settings.model}
+                   onToggleDbDr={handleToggleDbDr}
                 />
               </DndContext>
             </motion.div>
@@ -1793,7 +1841,31 @@ export function Dashboard({ databases, setDatabases, racks, setRacks, costs, set
                 databases={databases}
                 setDatabases={setDatabases}
                 settings={settings} 
-                setSettings={setSettings} 
+                setSettings={setSettings}
+                onToggleDbDr={handleToggleDbDr}
+                onSetGlobalDr={handleSetGlobalDr}
+                onModelChange={handleModelChange}
+              />
+            </motion.div>
+          )}
+
+          {activeTab === 'consumption' && (
+            <motion.div
+              key="consumption"
+              initial={{ opacity: 0, x: 10 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -10 }}
+              transition={{ duration: 0.2 }}
+            >
+              <ConsumptionPlanView
+                plan={syncedConsumptionPlan}
+                setPlan={setConsumptionPlan}
+                schedule={consumptionSchedule}
+                databases={databases}
+                filteredCosts={filteredCosts}
+                selectedCohorts={selectedCohorts}
+                settings={settings}
+                onExportExcel={exportExcel}
               />
             </motion.div>
           )}

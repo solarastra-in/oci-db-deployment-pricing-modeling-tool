@@ -7,6 +7,7 @@ export interface Database {
   dbVcpu: number;
   dbMemoryMB: number;
   clusterName: string;
+  application?: string;
   hasDr?: boolean;
 }
 
@@ -84,8 +85,8 @@ export interface PricingSettings {
 
 export const DEFAULT_SETTINGS: PricingSettings = {
   model: 'ExaCS-Dedicated',
-  dbServerHr: 2.9032,
-  storageServerHr: 2.9032,
+  dbServerHr: 6.3014,
+  storageServerHr: 5.4795,
   mvDbServerHr: 6.3014,
   mvStorageServerHr: 5.4795,
   ecpuHr: 0.0807,

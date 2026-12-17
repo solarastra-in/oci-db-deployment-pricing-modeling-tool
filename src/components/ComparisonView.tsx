@@ -26,7 +26,7 @@ export function ComparisonView({ databases, racks, settings }: ComparisonViewPro
       mvStorageServerHr: settings.mvStorageServerHr ?? CONSTANTS.MV_PRICING.STORAGE_SERVER_HR
     };
 
-    const modelRacks = (m === 'ExaCS-Dedicated-MV' || m === 'ExaCS-Dedicated') && databases.length > 0
+    const modelRacks = (m === 'ExaCS-Dedicated-MV' || m === 'ExaCS-Dedicated' || m === 'Autonomous-Dedicated') && databases.length > 0
       ? groupIntoRacks(databases, m) 
       : racks;
 
@@ -34,7 +34,8 @@ export function ComparisonView({ databases, racks, settings }: ComparisonViewPro
     const totalMonthly = costs.reduce((acc, c) => acc + (c.totalHr * 730), 0);
     const totalAnnual = totalMonthly * 12;
     const activeRackCount = modelRacks.filter(r => !r.isDr).length;
-    return { model: m, totalMonthly, totalAnnual, costs, rackCount: activeRackCount };
+    const drRackCount = modelRacks.filter(r => r.isDr).length;
+    return { model: m, totalMonthly, totalAnnual, costs, rackCount: activeRackCount, drRackCount };
   });
 
   return (
@@ -166,10 +167,12 @@ export function ComparisonView({ databases, racks, settings }: ComparisonViewPro
                 <span className="text-slate-400">Inventory Size</span>
                 <span className="text-white font-mono">{databases.length} DBs</span>
               </div>
-              {(data.model === 'ExaCS-Dedicated' || data.model === 'ExaCS-Dedicated-MV') && (
+              {(data.model === 'ExaCS-Dedicated' || data.model === 'ExaCS-Dedicated-MV' || data.model === 'Autonomous-Dedicated') && (
                 <div className="flex justify-between text-xs">
                   <span className="text-slate-400">Required Racks</span>
-                  <span className="text-sky-400 font-mono font-bold">{data.rackCount} Racks</span>
+                  <span className="text-sky-400 font-mono font-bold">
+                    {data.rackCount} Primary{data.drRackCount > 0 ? ` + ${data.drRackCount} DR` : ''}
+                  </span>
                 </div>
               )}
               <div className="flex justify-between text-xs">

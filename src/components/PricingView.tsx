@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Calculator, Table, Hash, Settings2, Save, Info, RefreshCw, Layers, Box, CheckCircle2 } from 'lucide-react';
+import { Calculator, Table, Settings2, Save, Info, RefreshCw, Box, CheckCircle2, ShieldCheck, ShieldOff } from 'lucide-react';
 import { DbCost, PricingSettings, Database, InfraModel, CONSTANTS, DEFAULT_SETTINGS } from '../types';
+import { isDbDrEnabled } from '../utils/calculator';
 
 interface PricingViewProps {
   costs: DbCost[];
@@ -8,9 +9,12 @@ interface PricingViewProps {
   setDatabases: (dbs: Database[]) => void;
   settings: PricingSettings;
   setSettings: (s: PricingSettings) => void;
+  onToggleDbDr?: (dbId: string) => void;
+  onSetGlobalDr?: (mode: 'all' | 'prod' | 'none') => void;
+  onModelChange?: (model: InfraModel) => void;
 }
 
-export function PricingView({ costs, databases, setDatabases, settings, setSettings }: PricingViewProps) {
+export function PricingView({ costs, databases, setDatabases, settings, setSettings, onToggleDbDr, onSetGlobalDr, onModelChange }: PricingViewProps) {
   const [localSettings, setLocalSettings] = useState(settings);
   const [isEditing, setIsEditing] = useState(false);
 
@@ -29,6 +33,11 @@ export function PricingView({ costs, databases, setDatabases, settings, setSetti
   };
 
   const handleSwitchModel = (newModel: InfraModel) => {
+    if (onModelChange) {
+      onModelChange(newModel);
+      return;
+    }
+
     let newDbServerHr = settings.dbServerHr;
     let newStorageServerHr = settings.storageServerHr;
 
@@ -51,14 +60,20 @@ export function PricingView({ costs, databases, setDatabases, settings, setSetti
   };
 
   const toggleDr = (dbId: string) => {
+    if (onToggleDbDr) {
+      onToggleDbDr(dbId);
+      return;
+    }
     const updated = databases.map(db => {
       if (db.id === dbId) {
-        return { ...db, hasDr: db.hasDr === false ? true : false };
+        return { ...db, hasDr: !isDbDrEnabled(db) };
       }
       return db;
     });
     setDatabases(updated);
   };
+
+  const drEnabledInView = costs.filter(c => !!c.dr).length;
 
   return (
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-500">
@@ -500,10 +515,42 @@ export function PricingView({ costs, databases, setDatabases, settings, setSetti
 
       {/* Main Pricing Table */}
       <div className="glass rounded-3xl border border-white/10 shadow-2xl overflow-hidden mb-20">
-        <div className="p-6 border-b border-white/10 flex justify-between items-center bg-white/5 sticky top-0 z-20">
-          <div className="flex items-center gap-3">
-            <Table className="w-5 h-5 text-sky-400" />
-            <h3 className="font-bold text-white">Database Level Breakdown</h3>
+        <div className="p-6 border-b border-white/10 flex flex-wrap justify-between items-center gap-4 bg-white/5 sticky top-0 z-20">
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="flex items-center gap-3">
+              <Table className="w-5 h-5 text-sky-400" />
+              <div>
+                <h3 className="font-bold text-white">Database Level Breakdown</h3>
+                <p className="text-[10px] font-mono text-slate-400">
+                  {drEnabledInView} of {costs.length} DBs with DR enabled • Click any database badge to toggle DR
+                </p>
+              </div>
+            </div>
+            {onSetGlobalDr && (
+              <div className="flex items-center gap-1.5 bg-slate-900/80 border border-white/10 rounded-xl p-1">
+                <button
+                  type="button"
+                  onClick={() => onSetGlobalDr('all')}
+                  className="px-2.5 py-1 rounded-lg text-[10px] font-mono uppercase tracking-wider text-emerald-400 hover:bg-emerald-500/15 transition-colors cursor-pointer"
+                >
+                  All DR
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetGlobalDr('prod')}
+                  className="px-2.5 py-1 rounded-lg text-[10px] font-mono uppercase tracking-wider text-sky-400 hover:bg-sky-500/15 transition-colors cursor-pointer"
+                >
+                  Prod Only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetGlobalDr('none')}
+                  className="px-2.5 py-1 rounded-lg text-[10px] font-mono uppercase tracking-wider text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  No DR
+                </button>
+              </div>
+            )}
           </div>
           <div className="flex gap-10">
             <div className="text-right">
@@ -546,20 +593,26 @@ export function PricingView({ costs, databases, setDatabases, settings, setSetti
                     <tr className="hover:bg-white/5 transition-colors group border-none">
                       <td className="px-6 py-4">
                         <div className="flex flex-col">
-                          <span className="font-bold text-slate-200 group-hover:text-white transition-colors flex items-center gap-2">
+                          <span className="font-bold text-slate-200 group-hover:text-white transition-colors flex flex-wrap items-center gap-2">
                             {cost.dbName}
-                            {isProd && (
-                              <button 
-                                onClick={() => toggleDr(cost.dbId)}
-                                className={`text-[8px] px-1.5 py-0.5 rounded-full border transition-all ${
-                                  dbSource?.hasDr !== false 
-                                    ? 'bg-sky-500/10 text-sky-400 border-sky-500/30' 
-                                    : 'bg-slate-500/10 text-slate-500 border-slate-500/30'
-                                }`}
-                              >
-                                {dbSource?.hasDr !== false ? 'DR Enabled' : 'DR Disabled'}
-                              </button>
-                            )}
+                            {(() => {
+                              const hasDr = dbSource ? isDbDrEnabled(dbSource) : !!cost.dr;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleDr(cost.dbId)}
+                                  title={hasDr ? 'Click to disable DR for this database' : 'Click to enable DR for this database'}
+                                  className={`text-[9px] font-mono font-semibold px-2 py-0.5 rounded-md border transition-all inline-flex items-center gap-1 cursor-pointer ${
+                                    hasDr
+                                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/25'
+                                      : 'bg-white/[0.03] text-slate-400 border-white/10 hover:text-emerald-300 hover:border-emerald-500/30 hover:bg-emerald-500/10'
+                                  }`}
+                                >
+                                  {hasDr ? <ShieldCheck className="w-2.5 h-2.5" /> : <ShieldOff className="w-2.5 h-2.5" />}
+                                  {hasDr ? 'DR Required' : 'No DR'}
+                                </button>
+                              );
+                            })()}
                             <span className="text-[8px] text-slate-500 font-mono italic">({cost.model})</span>
                           </span>
                           <span className="text-[9px] font-mono uppercase text-sky-500/60">
@@ -659,7 +712,7 @@ export function PricingView({ costs, databases, setDatabases, settings, setSetti
                         </td>
                         <td className="px-6 py-2 text-right">
                           <div className="flex flex-col">
-                            <span className="text-emerald-500/60 font-bold font-mono text-[10px]">{(cost.dr.ecpuCostHr / settings.ecpuHr).toFixed(2)}</span>
+                            <span className="text-emerald-500/60 font-bold font-mono text-[10px]">{(cost.dr.ecpuCostHr / ecpuRate).toFixed(2)}</span>
                             <span className="text-[9px] text-slate-500 font-mono">(${(cost.dr.ecpuCostHr * 730).toFixed(0)})</span>
                           </div>
                         </td>
