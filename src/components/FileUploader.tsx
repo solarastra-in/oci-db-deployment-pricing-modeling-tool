@@ -1,6 +1,7 @@
 import { useState, useRef } from 'react';
 import { Upload, FileSpreadsheet, AlertCircle } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { AppLogo } from './AppLogo';
 
 interface FileUploaderProps {
   onDataLoaded: (data: any[]) => void;
@@ -41,7 +42,11 @@ export function FileUploader({ onDataLoaded }: FileUploaderProps) {
 
   return (
     <div className="max-w-xl mx-auto">
-      <div className="text-center mb-10">
+      <div className="text-center mb-10 flex flex-col items-center">
+        <AppLogo className="w-16 h-16 mb-5 drop-shadow-[0_0_24px_rgba(56,189,248,0.35)]" />
+        <p className="text-[11px] font-mono uppercase tracking-[0.2em] text-sky-400 mb-2">
+          OCI DB Deployment Model &amp; Pricing
+        </p>
         <h2 className="text-3xl font-bold tracking-tight mb-3 text-white">Begin Calculation</h2>
         <p className="text-slate-400 max-w-md mx-auto">
           Upload your database inventory Excel sheet to determine rack configuration and pricing estimates.

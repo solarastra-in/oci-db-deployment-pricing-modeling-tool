@@ -9,7 +9,7 @@ import { Database, Rack, DbCost, PricingSettings, DEFAULT_SETTINGS } from './typ
 import { processExcelData, groupIntoRacks, calculateCosts } from './utils/calculator';
 import { FileUploader } from './components/FileUploader';
 import { Dashboard } from './components/Dashboard';
-import { Layout } from 'lucide-react';
+import { AppLogo } from './components/AppLogo';
 import { motion, AnimatePresence } from 'motion/react';
 
 export default function App() {
@@ -45,13 +45,20 @@ export default function App() {
     <div className="min-h-screen text-slate-50 font-sans selection:bg-sky-500/30 flex flex-col">
       <header className="glass border-b border-white/10 px-6 py-4 sticky top-0 z-50">
         <div className="max-w-7xl mx-auto flex justify-between items-center">
-          <div className="flex items-center gap-3">
-            <div className="bg-sky-500 p-2 rounded-lg shadow-[0_0_20px_rgba(56,189,248,0.4)]">
-              <Layout className="w-5 h-5 text-white" />
-            </div>
+          <div className="flex items-center gap-3.5">
+            <AppLogo className="w-10 h-10 shrink-0 drop-shadow-[0_0_14px_rgba(56,189,248,0.35)]" />
             <div>
-              <h1 className="font-bold text-lg tracking-tight text-sky-400">Oracle Inventory Analysis</h1>
-              <p className="text-[10px] text-slate-400 font-mono uppercase tracking-widest">v2.4 Production Planner | X11M & MV Compatible</p>
+              <div className="flex items-center gap-2">
+                <h1 className="font-bold text-lg tracking-tight text-white">
+                  OCI DB Deployment Model <span className="text-sky-400">&amp; Pricing</span>
+                </h1>
+                <span className="text-[10px] font-mono font-semibold text-sky-300 bg-sky-500/15 border border-sky-500/30 px-1.5 py-0.5 rounded">
+                  v2.4
+                </span>
+              </div>
+              <p className="text-[10px] text-slate-400 font-mono uppercase tracking-widest">
+                Oracle Inventory Analysis • Production Planner | X11M &amp; MV Compatible
+              </p>
             </div>
           </div>
           {databases && (
@@ -98,7 +105,7 @@ export default function App() {
       </main>
 
       <footer className="mt-auto py-8 text-center text-neutral-400 text-sm">
-        <p>© 2026 Oracle Cloud Infrastructure • Internal Architect Tool</p>
+        <p>© 2026 OCI DB Deployment Model &amp; Pricing • Oracle Cloud Infrastructure Architect Tool</p>
       </footer>
     </div>
   );
