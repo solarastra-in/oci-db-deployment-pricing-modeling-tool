@@ -493,26 +493,21 @@ export async function generateStyledWorkbook(params: StyledExcelExportParams): P
     c.numFmt = colIdx >= 9 ? '$#,##0.00' : colIdx === 4 || colIdx === 6 ? '#,##0' : '#,##0.0';
   });
 
-  // Embed Executive Charts below the cohort table
-  const chartAnchorRow = cohortTotalRow + 2;
+  // Embed Executive Charts below the cohort table using schema-valid twoCellAnchor ranges
+  const chartStartRow = cohortTotalRow + 2;
+  const chartEndRow = chartStartRow + 13;
   const cohortChartPng = renderCohortCostChart(
     sortedCohortEntries.map(([env]) => ({ env, monthlyCost: cohortMonthlyMap[env] || 0 }))
   );
   if (cohortChartPng) {
     const imgId = wb.addImage({ base64: cohortChartPng, extension: 'png' });
-    execWs.addImage(imgId, {
-      tl: { col: 0, row: chartAnchorRow },
-      ext: { width: 520, height: 270 },
-    });
+    execWs.addImage(imgId, `A${chartStartRow}:E${chartEndRow}`);
   }
 
   const annualChartPng = renderAnnualCommitChart(schedule, plan.discountPercent);
   if (annualChartPng) {
     const imgId = wb.addImage({ base64: annualChartPng, extension: 'png' });
-    execWs.addImage(imgId, {
-      tl: { col: 5, row: chartAnchorRow },
-      ext: { width: 520, height: 270 },
-    });
+    execWs.addImage(imgId, `F${chartStartRow}:J${chartEndRow}`);
   }
 
   execWs.columns = [
@@ -551,7 +546,12 @@ export async function generateStyledWorkbook(params: StyledExcelExportParams): P
   c2.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.AMBER_INPUT } };
   c2.border = THIN_BORDER;
   c2.alignment = { horizontal: 'right', vertical: 'middle' };
-  c2.note = 'Enter negotiated Oracle discount (e.g. 18% or 0.18). Net columns automatically recalculate as List × (1 - Discount).';
+
+  bomWs.mergeCells('D2:E2');
+  const discountHint = bomWs.getCell('D2');
+  discountHint.value = 'Enter discount % in C2 (Net = List × (1 - C2))';
+  discountHint.font = { name: 'Calibri', size: 9, italic: true, color: { argb: COLORS.TEXT_MUTED } };
+  discountHint.alignment = { horizontal: 'left', vertical: 'middle' };
 
   bomWs.getCell('F2').value = 'Hours / Month';
   bomWs.getCell('F2').font = { name: 'Calibri', size: 10, bold: true, color: { argb: COLORS.NAVY_DARK } };
@@ -767,14 +767,11 @@ export async function generateStyledWorkbook(params: StyledExcelExportParams): P
     2
   );
 
-  // Place Monthly Ramp-Up Chart cleanly to the right (Cols G..N, Rows 4..20)
+  // Place Monthly Ramp-Up Chart cleanly to the right (Cols G..K, Rows 4..17) using schema-valid twoCellAnchor
   const rampChartPng = renderMonthlyRampChart(plan, schedule);
   if (rampChartPng) {
     const imgId = wb.addImage({ base64: rampChartPng, extension: 'png' });
-    consWs.addImage(imgId, {
-      tl: { col: 6, row: 3 },
-      ext: { width: 660, height: 280 },
-    });
+    consWs.addImage(imgId, 'G4:K17');
   }
 
   // Reserve row indices for Annual Summary; we will fill live SUM formulas referencing Monthly Ledger once we know Monthly Ledger row numbers!
@@ -1389,7 +1386,7 @@ export async function generateStyledWorkbook(params: StyledExcelExportParams): P
 
   // Ensure the Executive Summary watermark footer sits cleanly below the embedded charts
   if (cohortChartPng || annualChartPng) {
-    execWs.getRow(chartAnchorRow + 15).height = 10;
+    execWs.getRow(chartEndRow + 1).height = 10;
   }
 
   // Apply non-removable watermark + worksheet protection across all worksheets
