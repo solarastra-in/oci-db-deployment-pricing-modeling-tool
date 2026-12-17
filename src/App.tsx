@@ -51,7 +51,7 @@ export default function App() {
             </div>
             <div>
               <h1 className="font-bold text-lg tracking-tight text-sky-400">Oracle Inventory Analysis</h1>
-              <p className="text-[10px] text-slate-400 font-mono uppercase tracking-widest">v2.4 Production Planner | X11M Compatible</p>
+              <p className="text-[10px] text-slate-400 font-mono uppercase tracking-widest">v2.4 Production Planner | X11M & MV Compatible</p>
             </div>
           </div>
           {databases && (

@@ -323,7 +323,9 @@ function RackContainer({ rack, isExpanded, toggleRack, addCluster, addDbToCluste
               }`}>
                 {rack.isDr ? 'DR' : rack.cohort}
               </span>
-              <span className="text-xs text-slate-500 font-mono">X11M ARCHITECTURE</span>
+              <span className="text-xs text-slate-500 font-mono">
+                {model === 'ExaCS-Dedicated-MV' ? 'EXACS MV ARCHITECTURE' : 'X11M ARCHITECTURE'}
+              </span>
             </div>
           </div>
         </div>
